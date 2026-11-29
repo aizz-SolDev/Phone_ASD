@@ -198,18 +198,43 @@ Diambil dari sumber resmi scrcpy (bukan tebakan):
   makanya `ScrcpyServer.start_control_reader()` wajib dijalankan.
 * versi jar **harus** sama dengan argumen versi; tersimpan di `vendor/scrcpy/version.txt`
 
-## iOS (belum ada)
+## iOS (lewat Wi-Fi, AirPlay)
 
-Tidak ada API resmi Apple untuk mirroring iPhone ke Windows. Dua jalur realistis:
+Semua aplikasi yang bisa mirror iPhone ke Windows memakai cara yang sama:
+iPhone di-**Screen Mirroring** ke sebuah **receiver AirPlay**. Apple tidak
+menyediakan API resminya, jadi ini protokol reverse-engineered — persis seperti
+yang dipakai aplikasi referensi.
 
-1. **AirPlay receiver** (Wi-Fi, kualitas HD) — implementasi terbuka yang dikenal:
-   `uxplay` (**GPL-3.0**, butuh GStreamer) atau implementasi sendiri (berat).
-2. **USB** lewat tunnel QuickTime/CoreMediaIO — `libimobiledevice` (**LGPL-2.1**,
-   aman untuk closed source) atau `pymobiledevice3` (**GPL-3.0**). Butuh driver
-   Apple Mobile Device Support; iOS 17+ butuh tunnel yang perlu hak admin.
+**Yang sudah ada di sini**
 
-`engine/ios.py` hanya melaporkan mana yang sudah tersedia di host supaya UI jujur.
-Keputusan lisensi harus diambil sebelum menulis kode iOS.
+* `engine/airplay.py` menjalankan **uxplay** sebagai proses terpisah dan mengambil
+  stream H.264/HEVC-nya lewat GStreamer TCP sink, lalu masuk ke pipeline preview
+  yang sama dengan Android (decode → JPEG → WebSocket → canvas).
+* Auto-deteksi codec: iPhone umumnya HEVC, scrcpy H.264 (`detect_codec()`).
+* UI: panel **Connection → iOS (AirPlay)** → **Start**, lalu di iPhone pilih nama
+  receiver di *Screen Mirroring*. Kartu *iOS* menampilkan kesiapan host.
+* Terverifikasi end-to-end tanpa iPhone memakai `scripts/mock_airplay.py` +
+  `tests/test_ios_pipeline.py` (codec detection, decode, fan-out, teardown).
+
+**Yang perlu kamu siapkan sekali**
+
+1. **GStreamer** runtime 1.x untuk Windows (installer MSVC dari gstreamer.freedesktop.org).
+2. **uxplay** untuk Windows — taruh di `vendor/uxplay/uxplay.exe` atau set
+   `SOLDEV_UXPLAY` ke path binary-nya.
+3. Jalankan aplikasi → Connection → **iOS (AirPlay)** → Start.
+
+**Catatan jujur**
+
+* ⚠️ **Belum pernah diuji dengan iPhone asli** (tidak ada perangkat iOS saat
+  pengembangan). Pipeline + mock lulus sepenuhnya; sisa risikonya ada di sisi
+  uxplay/GStreamer, termasuk string sink GStreamer yang bisa beda antar build —
+  override dengan `SOLDEV_AIRPLAY_SINK`.
+* **AirPlay hanya mengirim video**: tidak ada kanal input, jadi tap/swipe/gesture
+  bar tidak berlaku untuk iOS. Kontrol iPhone butuh jalur USB
+  (`pymobiledevice3`, GPL-3.0; butuh iOS 27+, Developer Mode, DDI ter-mount).
+* **Lisensi**: uxplay itu **GPL-3.0**. Di sini dia dijalankan sebagai proses
+  terpisah dan **tidak** dibundel ke `.exe`. Kalau kamu ikut mendistribusikannya,
+  karya turunannya harus ikut GPL.
 
 ## Lisensi dependensi
 

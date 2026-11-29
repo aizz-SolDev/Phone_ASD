@@ -12,8 +12,8 @@ import threading
 import time
 from dataclasses import asdict, dataclass
 
-from . import adb, control, scrcpy
-from .encoder import H264ToJpeg
+from . import adb, airplay, control, scrcpy
+from .encoder import H264ToJpeg, detect_codec
 
 SUBSCRIBER_QUEUE_SIZE = 2
 MAX_EVENTS = 200
@@ -33,6 +33,12 @@ class SessionConfig:
     target_fps: int = 60
     stay_awake: bool = True
     use_control_socket: bool = True
+    #: "android" (scrcpy over adb) or "airplay" (iOS over Wi-Fi)
+    source: str = "android"
+    airplay_port: int = airplay.DEFAULT_PORT
+    airplay_name: str = airplay.DEFAULT_NAME
+    #: True when another process already serves the AirPlay sink (mock/manual)
+    external_source: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -46,6 +52,7 @@ class MirrorSession:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.server: scrcpy.ScrcpyServer | None = None
+        self.airplay: airplay.AirplayReceiver | None = None
         self.encoder: H264ToJpeg | None = None
         self.config = SessionConfig()
         self.state = "idle"  # idle | starting | running | error
@@ -114,13 +121,20 @@ class MirrorSession:
         with self._lock:
             if self.state in ("starting", "running"):
                 raise RuntimeError("sesi mirroring sudah berjalan")
-            if not config.serial:
-                raise ValueError("device belum dipilih")
             endpoint = self.mock_endpoints
-            if endpoint is None:
-                device = adb.get_device(config.serial)
-                if device is None or not device.online:
-                    raise ValueError(f"device {config.serial} tidak online")
+            if config.source == "airplay":
+                # iOS over Wi-Fi needs no adb device; only the receiver.
+                if not config.external_source and not airplay.available():
+                    raise ValueError(
+                        "uxplay tidak ditemukan. " + airplay.instructions()
+                    )
+            else:
+                if not config.serial:
+                    raise ValueError("device belum dipilih")
+                if endpoint is None:
+                    device = adb.get_device(config.serial)
+                    if device is None or not device.online:
+                        raise ValueError(f"device {config.serial} tidak online")
 
             self.config = config
             self.error = None
@@ -130,17 +144,26 @@ class MirrorSession:
             self.encoder = H264ToJpeg(
                 config.preview_width, config.quality, config.target_fps
             )
-            self.server = scrcpy.ScrcpyServer(
-                config.serial,
-                video_port=endpoint[0] if endpoint else 27183,
-                control_port=endpoint[1] if endpoint else 27184,
-                max_size=config.max_size,
-                max_fps=config.max_fps,
-                bit_rate=config.bit_rate,
-                codec=config.codec,
-                stay_awake=config.stay_awake,
-                external=endpoint is not None,
-            )
+            if config.source == "airplay":
+                self.server = None
+                self.airplay = airplay.AirplayReceiver(
+                    port=config.airplay_port,
+                    name=config.airplay_name,
+                    external=config.external_source,
+                )
+            else:
+                self.airplay = None
+                self.server = scrcpy.ScrcpyServer(
+                    config.serial,
+                    video_port=endpoint[0] if endpoint else 27183,
+                    control_port=endpoint[1] if endpoint else 27184,
+                    max_size=config.max_size,
+                    max_fps=config.max_fps,
+                    bit_rate=config.bit_rate,
+                    codec=config.codec,
+                    stay_awake=config.stay_awake,
+                    external=endpoint is not None,
+                )
             self._stop.clear()
             self._thread = threading.Thread(
                 target=self._run, name="soldev-stream", daemon=True
@@ -164,62 +187,111 @@ class MirrorSession:
 
     def _teardown(self) -> None:
         server, self.server = self.server, None
-        if server is not None:
+        receiver, self.airplay = self.airplay, None
+        for label, closer in (("scrcpy", server), ("airplay", receiver)):
+            if closer is None:
+                continue
             try:
-                server.stop()
+                closer.stop()
             except Exception as exc:  # noqa: BLE001
-                self.log(f"teardown: {exc}", "warn")
+                self.log(f"teardown {label}: {exc}", "warn")
 
     def _run(self) -> None:
-        server, encoder = self.server, self.encoder
-        if server is None or encoder is None:
-            return
         try:
-            self.log(
-                f"push scrcpy-server v{scrcpy.server_version()} -> {self.config.serial}"
-            )
-            server.start()
-            server.connect()
-            server.start_control_reader(self._on_device_message)
-            self.device_name = server.device_name or self.config.serial
-            self.device_size = (server.width, server.height)
-            with self._lock:
-                self.state = "running"
-            self.started_at = time.time()
-            self.log(f"stream {server.width}x{server.height} codec={server.codec_id}")
-            if server.control_sock is not None:
-                self.log("control socket aktif (input latensi rendah)")
+            if self.config.source == "airplay":
+                self._run_airplay()
             else:
-                self.log("control socket tidak tersedia -> pakai adb shell input", "warn")
-            while not self._stop.is_set():
-                is_session, _config, keyframe, _pts, payload = server.read_packet()
-                if is_session:
-                    # A new stream session (rotation, encoder restart): no video
-                    # data in this packet, so just drop the decoder state.
-                    encoder.drop_codec()
-                    continue
-                if not payload:
-                    continue
-                jpeg = encoder.feed(payload, keyframe)
-                if jpeg is not None:
-                    self.latest_jpeg = jpeg
-                    self.device_size = encoder.last_dimensions or self.device_size
-                    self._publish(jpeg)
+                self._run_android()
         except Exception as exc:  # noqa: BLE001 - surfaced to the UI
             if not self._stop.is_set():
                 self.error = str(exc)
                 with self._lock:
                     self.state = "error"
                 self.log(str(exc), "error")
-                device_log = scrcpy.logcat_tail(self.config.serial)
-                if device_log:
-                    self.log("logcat device: " + device_log[-800:], "error")
+                if self.config.source != "airplay" and self.config.serial:
+                    device_log = scrcpy.logcat_tail(self.config.serial)
+                    if device_log:
+                        self.log("logcat device: " + device_log[-800:], "error")
             return
         finally:
             self._teardown()
             if not self._stop.is_set():
                 with self._lock:
                     self.state = "idle"
+
+    def _run_android(self) -> None:
+        server, encoder = self.server, self.encoder
+        if server is None or encoder is None:
+            return
+        self.log(
+            f"push scrcpy-server v{scrcpy.server_version()} -> {self.config.serial}"
+        )
+        server.start()
+        server.connect()
+        server.start_control_reader(self._on_device_message)
+        self.device_name = server.device_name or self.config.serial
+        self.device_size = (server.width, server.height)
+        with self._lock:
+            self.state = "running"
+        self.started_at = time.time()
+        self.log(f"stream {server.width}x{server.height} codec={server.codec_id}")
+        if server.control_sock is not None:
+            self.log("control socket aktif (input latensi rendah)")
+        else:
+            self.log("control socket tidak tersedia -> pakai adb shell input", "warn")
+        while not self._stop.is_set():
+            is_session, _config, keyframe, _pts, payload = server.read_packet()
+            if is_session:
+                # A new stream session (rotation, encoder restart): no video
+                # data in this packet, so just drop the decoder state.
+                encoder.drop_codec()
+                continue
+            if not payload:
+                continue
+            jpeg = encoder.feed(payload, keyframe)
+            if jpeg is not None:
+                self.latest_jpeg = jpeg
+                self.device_size = encoder.last_dimensions or self.device_size
+                self._publish(jpeg)
+
+    def _run_airplay(self) -> None:
+        """iOS over Wi-Fi: consume uxplay's raw elementary stream."""
+        receiver, encoder = self.airplay, self.encoder
+        if receiver is None or encoder is None:
+            return
+        self.log(f"start AirPlay receiver '{receiver.name}' port {receiver.port}")
+        receiver.start()
+        receiver.connect()
+        self.device_name = receiver.name
+        with self._lock:
+            self.state = "running"
+        self.started_at = time.time()
+        self.log(
+            f"receiver siap - di iPhone: Control Center -> Screen Mirroring -> {receiver.name}"
+        )
+
+        pending = b""
+        detected: str | None = None
+        for chunk in receiver.read_chunks():
+            if self._stop.is_set():
+                break
+            if detected is None:
+                # AirPlay carries H.264 or HEVC depending on the device, so the
+                # codec is decided from the first NAL unit.
+                pending += chunk
+                detected = detect_codec(pending)
+                if detected is None and len(pending) < 64 * 1024:
+                    continue
+                detected = detected or "h264"
+                encoder.codec_name = detected
+                encoder.drop_codec()
+                self.log(f"codec terdeteksi: {detected}")
+                chunk, pending = pending, b""
+            jpeg = encoder.feed(chunk)
+            if jpeg is not None:
+                self.latest_jpeg = jpeg
+                self.device_size = encoder.last_dimensions or self.device_size
+                self._publish(jpeg)
 
     # -- input -------------------------------------------------------------
     def command(self, action: str, payload: dict | None = None) -> str:
@@ -230,6 +302,11 @@ class MirrorSession:
         example before a session is running).
         """
         payload = payload or {}
+        if self.config.source == "airplay":
+            raise ValueError(
+                "iOS lewat AirPlay hanya mengirim video: tidak ada kanal input. "
+                "Mengontrol iPhone butuh jalur USB (pymobiledevice3, GPL-3.0)."
+            )
         if not self.config.serial:
             raise ValueError("belum ada device aktif")
         server = self.server
@@ -427,6 +504,7 @@ class MirrorSession:
         return {
             "state": self.state,
             "error": self.error,
+            "source": self.config.source,
             "serial": self.config.serial,
             "device_name": self.device_name,
             "device_size": {

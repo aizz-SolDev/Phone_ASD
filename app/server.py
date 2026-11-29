@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from engine import adb, ios, paths, scrcpy
+from engine import adb, airplay, ios, paths, scrcpy
 from engine.session import SessionConfig, session
 
 ROOT = paths.app_dir()
@@ -51,7 +51,11 @@ def _mock_devices() -> list[dict]:
 
 
 class SessionRequest(BaseModel):
-    serial: str
+    serial: str = ""
+    #: "android" (scrcpy over adb) or "airplay" (iOS over Wi-Fi)
+    source: str = "android"
+    airplay_port: int = airplay.DEFAULT_PORT
+    airplay_name: str = airplay.DEFAULT_NAME
     max_size: int = Field(1280, ge=240, le=2560)
     max_fps: int = Field(60, ge=10, le=120)
     bit_rate: int = Field(8_000_000, ge=1_000_000, le=50_000_000)
@@ -64,6 +68,9 @@ class SessionRequest(BaseModel):
     def to_config(self) -> SessionConfig:
         return SessionConfig(
             serial=self.serial,
+            source=self.source,
+            airplay_port=self.airplay_port,
+            airplay_name=self.airplay_name,
             max_size=self.max_size,
             max_fps=self.max_fps,
             bit_rate=self.bit_rate,

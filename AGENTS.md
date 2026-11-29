@@ -61,8 +61,10 @@ Catatan: di mesin ini **execution policy memblokir script**, jadi selalu pakai
 | `engine/encoder.py` | `H264ToJpeg`: PyAV decode → JPEG, `last_dimensions` untuk rotasi |
 | `engine/control.py` | protokol biner kontrol scrcpy: serializer (`inject_touch`, ...) + `parse_message` |
 | `engine/session.py` | `MirrorSession` singleton: start/stop, fan-out, input, status |
+| `engine/airplay.py` | receiver AirPlay (uxplay) -> stream H.264/HEVC untuk iOS |
 | `engine/paths.py` | resolusi path yang jalan di source **dan** di exe frozen |
 | `scripts/make_icon.py` | generate `assets/soldev-mirror.ico` (reproducible) |
+| `scripts/mock_airplay.py` | mock receiver AirPlay (tes jalur iOS tanpa iPhone) |
 | `build_exe.py` | build `SolDevMirror.exe` via PyInstaller (+ copy vendor) |
 | `SolDevMirror.spec` | spec PyInstaller: hidden imports uvicorn/webview, datas |
 | `scripts/mock_device.py` | mock scrcpy-server: tes seluruh pipeline tanpa HP |
@@ -174,6 +176,13 @@ Semua di bawah diambil dari sumber resmi scrcpy; jangan "kira-kira" lagi.
 19. **Build `--windowed` → `sys.stdout` is None** sehingga setiap
     `print(..., flush=True)` meledak. `run._ensure_streams()` mengarahkannya ke
     os.devnull. Saat debug, build `python build_exe.py --console`.
+20. **iOS/AirPlay**: uxplay itu **GPL-3.0** → dijalankan sebagai proses terpisah
+    dan **tidak** dibundel ke exe (`build_exe.py` tidak menyalinnya). AirPlay
+    **tidak punya kanal input** (tap/swipe tidak berlaku); kontrol butuh jalur
+    USB. String sink GStreamer (`-vs`) bisa berbeda antar build uxplay → jangan
+    hardcode, pakai `SOLDEV_AIRPLAY_SINK`. Streaming pymobiledevice3 (jalur USB)
+    butuh **iOS 27+**, Developer Mode, dan DDI ter-mount — bukan sesuatu yang
+    bisa diasumsikan ada.
 
 ## Fase berikutnya
 
@@ -187,10 +196,12 @@ Semua di bawah diambil dari sumber resmi scrcpy; jangan "kira-kira" lagi.
 1. **Audio**: scrcpy `audio=true` + OPUS decode (PyAV) → `sounddevice` (sudah
    terpasang). Ingat: socket audio di-accept **setelah video dan sebelum
    control**, jadi urutan connect harus video → audio → control.
-2. **Recording** (`--record`), **virtual display**, **clipboard ke device**
-   (`set_clipboard` sudah ada di `control.py`, belum dipakai UI).
-3. **iOS**: putuskan lisensi dulu (lihat README), lalu AirPlay receiver dan/atau
-   tunnel QuickTime USB.
+2. **iOS**: jalur Wi-Fi (AirPlay via uxplay) sudah diimplementasi + teruji dengan
+   mock (`tests/test_ios_pipeline.py`). **Sisa: uji dengan iPhone asli** — kalau
+   gagal, cek `soldev-airplay.log` dan sesuaikan `SOLDEV_AIRPLAY_SINK` (string
+   sink GStreamer berbeda antar build uxplay). Jalur USB (pymobiledevice3) belum
+   di-wire; dia yang bisa memberi kontrol input untuk iOS.
+3. **Recording** (`--record`), **virtual display**, **clipboard ke device**.
 4. **Virtual webcam**: Windows 11 `MFCreateVirtualCamera` (tanpa driver).
 5. **Gateway UI**: tambah entry "Mirroring / Bot Genshin / Aerobus" sebelum app
    di-embed ke website `Project I Soldev`.

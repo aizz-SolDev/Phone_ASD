@@ -80,6 +80,23 @@
         <div class="cards">
           <div class="card">
             <h3>Connection</h3>
+            <div class="segmented" id="seg-source" data-value="android">
+              <button data-v="android" class="on">Android</button>
+              <button data-v="airplay">iOS (AirPlay)</button>
+            </div>
+
+            <div class="sub hidden" data-src="airplay">
+              <div class="grid2">
+                <label>Port<input id="airplay-port" value="7100" /></label>
+                <label>Nama<input id="airplay-name" value="SolDev Mirror" /></label>
+              </div>
+              <p class="hint">
+                Di iPhone: <b>Control Center → Screen Mirroring</b> → pilih nama di
+                atas. Video lewat Wi-Fi (AirPlay); input sentuh tidak tersedia di
+                jalur ini.
+              </p>
+            </div>
+
             <div class="segmented" id="seg-conn" data-value="usb">
               <button data-v="usb" class="on">USB</button>
               <button data-v="wifi">Wi-Fi</button>
@@ -179,8 +196,8 @@
             </p>
           </div>
 
-          <div class="card muted-card">
-            <h3>iOS <span class="tag warn">Fase 2</span></h3>
+          <div class="card">
+            <h3>iOS <span class="tag" id="ios-tag">memeriksa…</span></h3>
             <p class="hint" id="ios-note">Memeriksa dukungan…</p>
             <ul class="mdns" id="ios-caps"></ul>
           </div>

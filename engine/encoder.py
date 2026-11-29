@@ -1,8 +1,9 @@
-"""H.264 -> JPEG transcoding for the WebView preview.
+"""Video elementary-stream -> JPEG transcoding for the WebView preview.
 
-scrcpy delivers an Annex-B H.264 elementary stream. We feed it to PyAV,
-downscale to the requested preview width and emit JPEG frames that the
-browser can blit onto a canvas as fast as they arrive.
+The Android path delivers a framed H.264 stream from scrcpy; the iOS/AirPlay
+path delivers a raw Annex-B elementary stream that may be **H.264 or H.265
+(HEVC)**. Either way the bytes are fed to PyAV, downscaled to the requested
+preview width and emitted as JPEG frames the browser blits onto a canvas.
 """
 
 from __future__ import annotations
@@ -14,6 +15,29 @@ from dataclasses import dataclass, field
 
 import av
 from PIL import Image
+
+#: Annex-B NAL units start with this.
+START_CODE = b"\x00\x00\x01"
+#: NAL types that identify the codec: SPS/PPS/IDR for H.264, VPS/SPS/PPS for HEVC.
+H264_NAL_TYPES = (0x67, 0x68, 0x65, 0x41, 0x61, 0x27, 0x28)
+HEVC_NAL_TYPES = (0x40, 0x42, 0x44, 0x26, 0x02)
+
+
+def detect_codec(data: bytes) -> str | None:
+    """Guess ``"h264"`` / ``"hevc"`` from the first Annex-B NAL, or ``None``.
+
+    Needed because an iPhone mirroring over AirPlay normally sends HEVC while
+    scrcpy sends H.264, and the two decoders are not interchangeable.
+    """
+    index = data.find(START_CODE)
+    while index != -1 and index + 3 < len(data):
+        nal = data[index + 3]
+        if nal in H264_NAL_TYPES:
+            return "h264"
+        if nal in HEVC_NAL_TYPES:
+            return "hevc"
+        index = data.find(START_CODE, index + 3)
+    return None
 
 
 @dataclass
@@ -44,14 +68,20 @@ class EncoderStats:
 
 
 class H264ToJpeg:
-    """Thread-safe H.264 decoder + JPEG encoder."""
+    """Thread-safe elementary-stream decoder + JPEG encoder.
+
+    Despite the historical name the codec is configurable (``h264`` or
+    ``hevc``): scrcpy sends H.264, an iPhone over AirPlay usually sends HEVC.
+    """
 
     def __init__(
         self,
         preview_width: int = 720,
         quality: int = 70,
         target_fps: int = 60,
+        codec: str = "h264",
     ) -> None:
+        self.codec_name = codec
         self.preview_width = max(preview_width, 160)
         self.quality = min(max(quality, 10), 95)
         self.target_fps = max(target_fps, 1)
@@ -94,7 +124,7 @@ class H264ToJpeg:
 
     def _ensure_codec(self) -> av.CodecContext:
         if self._codec is None:
-            codec = av.CodecContext.create("h264", "r")
+            codec = av.CodecContext.create(self.codec_name, "r")
             codec.thread_type = "AUTO"
             self._codec = codec
         return self._codec

@@ -10,6 +10,7 @@ const state = {
   status: null,
   devices: [],
   selected: null,
+  source: "android",
   crop: { top: 0, bottom: 0, left: 0, right: 0 },
   fit: "auto",
   live: false,
@@ -173,16 +174,19 @@ function renderDevices(devices) {
 function renderIos(info) {
   if (!info) return;
   $("ios-note").textContent = info.notes || "";
+  const tag = $("ios-tag");
+  tag.textContent = info.airplay_ready ? "AirPlay siap" : "Butuh uxplay";
+  tag.className = `tag${info.airplay_ready ? "" : " warn"}`;
   const rows = [
+    ["uxplay (AirPlay)", info.airplay_ready],
     ["Apple driver", info.apple_driver],
     ["libimobiledevice", info.libimobiledevice],
     ["pymobiledevice3", info.pymobiledevice3],
-    ["uxplay", info.uxplay],
-    ["implementasi", info.implemented],
   ];
-  $("ios-caps").innerHTML = rows
-    .map(([name, ok]) => `<li>${name}<span>${ok ? "ada" : "belum"}</span></li>`)
-    .join("");
+  $("ios-caps").innerHTML =
+    rows
+      .map(([name, ok]) => `<li>${name}<span>${ok ? "ada" : "belum"}</span></li>`)
+      .join("") + `<li>${escapeHtml(info.instructions || "")}</li>`;
 }
 
 /* ---------------- status rendering ---------------- */
@@ -232,7 +236,10 @@ async function refreshStatus() {
 
 function sessionPayload() {
   return {
-    serial: state.selected,
+    serial: state.selected || "",
+    source: state.source,
+    airplay_port: Number($("airplay-port").value) || 7100,
+    airplay_name: $("airplay-name").value.trim() || "SolDev Mirror",
     max_size: Number($("opt-maxsize").value),
     max_fps: Number($("opt-maxfps").value),
     bit_rate: Number($("opt-bitrate").value) * 1000000,
@@ -245,7 +252,7 @@ function sessionPayload() {
 }
 
 async function startSession() {
-  if (!state.selected) {
+  if (state.source !== "airplay" && !state.selected) {
     toast("Pilih perangkat dulu", true);
     return;
   }
@@ -534,6 +541,17 @@ function bindControls() {
     document.querySelectorAll("[data-conn]").forEach((el) => {
       el.classList.toggle("hidden", el.dataset.conn !== value);
     });
+  });
+  // Android (adb/scrcpy) vs iOS (AirPlay receiver)
+  segment("seg-source", (value) => {
+    state.source = value;
+    document.querySelectorAll("[data-src]").forEach((el) => {
+      el.classList.toggle("hidden", el.dataset.src !== value);
+    });
+    $("dev-hint").textContent =
+      value === "airplay"
+        ? "Mode iOS: tekan Start, lalu pilih 'SolDev Mirror' di Screen Mirroring iPhone."
+        : "";
   });
   segment("seg-theme", (value) => {
     document.documentElement.dataset.mode = value;
