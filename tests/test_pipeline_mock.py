@@ -62,17 +62,26 @@ def test_stream_pipeline() -> None:
         )
         expect("codec id == h264", server.codec_id == "h264", server.codec_id)
         expect(
-            "stream header 720x1280",
+            "stream meta 720x1280",
             (server.width, server.height) == (720, 1280),
             f"{server.width}x{server.height}",
         )
+        expect(
+            "flag session meta == 0x80000000",
+            server.session_flags == 0x80000000,
+            hex(server.session_flags),
+        )
+        expect("client_resized False", server.client_resized is False, server.client_resized)
 
         encoder = H264ToJpeg(preview_width=360, quality=70, target_fps=60)
         frames = 0
         last_jpeg: bytes | None = None
         deadline = time.time() + 30
         while frames < 10 and time.time() < deadline:
-            _config, keyframe, _pts, payload = server.read_packet()
+            is_session, _config, keyframe, _pts, payload = server.read_packet()
+            if is_session:
+                encoder.drop_codec()
+                continue
             jpeg = encoder.feed(payload, keyframe)
             if jpeg is not None:
                 frames += 1

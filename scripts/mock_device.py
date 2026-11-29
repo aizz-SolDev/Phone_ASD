@@ -40,9 +40,10 @@ WIDTH = 720
 HEIGHT = 1280
 FPS = 30
 
-FLAG_CONFIG = 1 << 63
-FLAG_KEY_FRAME = 1 << 62
-PTS_MASK = (1 << 62) - 1
+FLAG_SESSION = 1 << 63
+FLAG_CONFIG = 1 << 62
+FLAG_KEY_FRAME = 1 << 61
+PTS_MASK = (1 << 61) - 1
 
 
 class PacketBuffer(io.RawIOBase):
@@ -99,8 +100,24 @@ def frame_packet(
     return flags.to_bytes(8, "big") + len(payload).to_bytes(4, "big") + payload
 
 
-def stream_header(codec: str, width: int, height: int) -> bytes:
-    return codec.encode("ascii")[:4].ljust(4, b"\0") + struct.pack(">II", width, height)
+def stream_meta(
+    codec: str, width: int, height: int, client_resized: bool = False
+) -> bytes:
+    """Mirror of Streamer.writeVideoHeader() + writeSessionMeta().
+
+    codec id (4 B) then session meta: flags (4 B) + width (4 B) + height (4 B).
+    The flags field starts with PACKET_FLAG_SESSION >> 32 (0x80000000) and bit 0
+    marks a client-side resize.
+    """
+    flags = FLAG_SESSION >> 32
+    if client_resized:
+        flags |= 1
+    return (
+        codec.encode("ascii")[:4].ljust(4, b"\0")
+        + flags.to_bytes(4, "big")
+        + width.to_bytes(4, "big")
+        + height.to_bytes(4, "big")
+    )
 
 
 def device_name_field(name: str) -> bytes:
@@ -129,6 +146,7 @@ class MockScrcpyServer:
         fps: int = FPS,
         frames: int = 120,
         send_clipboard: bool = True,
+        control_wait: float = 12.0,
     ) -> None:
         self.video_port = video_port
         self.control_port = control_port
@@ -138,6 +156,7 @@ class MockScrcpyServer:
         self.fps = fps
         self.frames = frames
         self.send_clipboard = send_clipboard
+        self.control_wait = control_wait
 
         self.received: list[dict] = []
         self.video_connected = threading.Event()
@@ -207,9 +226,22 @@ class MockScrcpyServer:
             return
         with conn:
             self.video_connected.set()
+            # Faithful to DesktopConnection.open(): the real server accepts
+            # video, then audio, then control, and only THEN writes the dummy
+            # byte and the device name. Waiting here reproduces that ordering,
+            # so a client which reads before opening the control socket
+            # deadlocks in this test exactly like it would on a real device.
+            if not self.control_connected.wait(self.control_wait):
+                self.error = (
+                    "client tidak membuka control socket dalam "
+                    f"{self.control_wait:.0f} s (deadlock ordering)"
+                )
+                self.video_finished.set()
+                return
+
             conn.sendall(b"\x00")  # the dummy byte DesktopConnection writes
             conn.sendall(device_name_field(self.device_name))
-            conn.sendall(stream_header("h264", self.width, self.height))
+            conn.sendall(stream_meta("h264", self.width, self.height))
 
             container, stream, buffer = make_encoder(self.width, self.height, self.fps)
             period = 1.0 / self.fps

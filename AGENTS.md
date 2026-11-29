@@ -63,12 +63,22 @@ Semua di bawah diambil dari sumber resmi scrcpy; jangan "kira-kira" lagi.
   `scrcpy` dan `accept()` **3x berurutan: video → audio → control**. Semua pakai
   nama abstract socket yang sama (`localabstract:scrcpy`); beda port TCP lokal
   karena tiap `adb forward` punya koneksi sendiri. **Tidak ada** `scrcpy_control`.
+* ⚠️ **DEADLOCK**: server baru menulis dummy byte + nama device setelah SEMUA
+  accept selesai. Klien WAJIB membuka video (+audio) DAN control dulu, baru
+  membaca. Membaca nama device dulu = hang selamanya. Ini bug nyata yang ketemu
+  hanya saat tes di HP asli; jangan "perbaiki" urutannya.
 * **Dummy byte**: server `write(0)` di socket pertama → client harus membuang
-  1 byte SEBELUM membaca 64 B nama device. Lihat `DesktopConnection.open()`.
-* header video: `1 B dummy` → `64 B nama device` → `12 B stream header`
-  (`codec id` 4 B + `w` 4 B + `h` 4 B) → paket `[uint64 pts|flags][uint32 size]`
-  + payload Annex-B. `FLAG_CONFIG = 1<<63`, `FLAG_KEY_FRAME = 1<<62`,
-  PTS = 62 bit signed.
+  1 byte SEBELUM membaca 64 B nama device.
+* header video: `1 B dummy` → `64 B nama device` → **`16 B stream meta`**
+  (`codec id` 4 B + `flags` 4 B + `width` 4 B + `height` 4 B) → paket
+  `[uint64 pts|flags][uint32 size]` + payload Annex-B.
+* ⚠️ **Flag paket scrcpy >= 4 bergeser 1 bit** (dari `Streamer.PACKET_FLAG_*`):
+  `SESSION = 1<<63`, `CONFIG = 1<<62`, `KEY_FRAME = 1<<61`, PTS = 61 bit signed.
+  Urutan lama (CONFIG 63 / KEY_FRAME 62) bikin semua paket salah baca.
+  `flags` di stream meta = `SESSION >> 32` = `0x80000000`, bit 0 = client resize.
+* codec id `0` = stream dinonaktifkan, `1` = configuration error.
+* **Log server ada di logcat**, bukan stdout (`Ln.disableSystemStreams()`).
+  Pakai `engine/scrcpy.py:logcat_tail()`; file `soldev-scrcpy.log` selalu kosong.
 * kontrol: `engine/control.py`. Ukuran pesan: touch 32 B, keycode 14 B,
   scroll 21 B, text `5+n`, set_clipboard `14+n`, resize_display 5 B, empty 1 B.
   Vector byte-exact-nya di `tests/test_control_vectors.py` (dari test suite scrcpy).
@@ -96,13 +106,28 @@ Semua di bawah diambil dari sumber resmi scrcpy; jangan "kira-kira" lagi.
    thread` / `AccessibilityObject.Bounds.Empty.Empty...`. Itu bug pywebview +
    pythonnet saat enumerasi properti .NET, **tidak memengaruhi fungsi**. Jangan
    kejar-kejar ini; cukup diabaikan.
+9. **DEADLOCK connect (ketemu di HP asli, bukan di mock!).** Server menunggu
+   accept control sebelum mengirim nama device, jadi klien harus buka video +
+   control dulu lalu baca. Gejalanya: python blocked, CPU ~0, log server bersih,
+   `app_process` jalan dengan state `__skb_recv_datagram`. Mock device sekarang
+   meniru urutan ini (`control_wait`) supaya regresi langsung tertangkap.
+10. **Handshake TIDAK BOLEH pakai blocking read tanpa timeout.** `connect()`
+    memakai `HANDSHAKE_TIMEOUT` supaya hang jadi error yang jelas; hanya fase
+    streaming yang `settimeout(None)`.
+11. **Output python lewat pipeline PowerShell bisa HILANG** kalau prosesnya
+    di-kill (`python ... | Out-File`). Untuk tes panjang: `Start-Process cmd.exe
+    /c "python -u ... > file 2>&1"` supaya anak proses menulis langsung ke file
+    dan bisa dipantau live.
 
 ## Fase berikutnya
 
-0. ✅ **Fase 2 (kontrol latensi rendah) SELESAI**: `engine/control.py`,
-   `start_control_reader()`, `session._control_messages()`, fallback adb.
-   **Belum diuji di HP asli** — begitu ada device, jalankan
-   `python tests\test_session_mock.py` (mock) lalu tes manual di HP.
+0. ✅ **Fase 2 (kontrol latensi rendah) SELESAI & TERUJI DI HP ASLI.**
+   Device uji: **ASUS_X01BDA (Android 9, SDK 28, arm64-v8a, 1080x2280)**, stream
+   606x1280 h264, input via control socket, teardown bersih. Dua bug protokol
+   ditemukan di sini (deadlock ordering + meta/flag scrcpy 5) — lihat bagian
+   protokol di atas sebelum menyentuh `engine/scrcpy.py`.
+   Catatan: layar diam = fps rendah; itu normal (MediaCodec hanya kirim saat ada
+   perubahan), makanya `tests/test_device_real.py` menggerakkan layar saat ukur.
 1. **Audio**: scrcpy `audio=true` + OPUS decode (PyAV) → `sounddevice` (sudah
    terpasang). Ingat: socket audio di-accept **setelah video dan sebelum
    control**, jadi urutan connect harus video → audio → control.

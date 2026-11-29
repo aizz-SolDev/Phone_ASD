@@ -79,9 +79,14 @@ class H264ToJpeg:
                 self.target_fps = max(int(target_fps), 1)
                 self._min_interval = 1.0 / self.target_fps
 
+    def drop_codec(self) -> None:
+        """Drop decoder state only (e.g. when a new stream session starts)."""
+        with self._lock:
+            self._codec = None
+
     def reset(self) -> None:
-        """Drop decoder state (call after a stream restart)."""
-        self._codec = None
+        """Drop decoder state and statistics (call after a stream restart)."""
+        self.drop_codec()
         self.stats = EncoderStats()
         self._last_emit = 0.0
 

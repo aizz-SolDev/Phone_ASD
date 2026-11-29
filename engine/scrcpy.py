@@ -32,13 +32,27 @@ SERVER_JAR = VENDOR / "scrcpy" / "scrcpy-server"
 VERSION_FILE = VENDOR / "scrcpy" / "version.txt"
 
 DEVICE_NAME_LEN = 64
-STREAM_HEADER_LEN = 12
+# Stream metadata as written by Streamer.writeVideoHeader() +
+# Streamer.writeSessionMeta():  codec id (4 B) then session meta
+# flags (4 B) + width (4 B) + height (4 B).
+STREAM_CODEC_SIZE = 4
+STREAM_SESSION_SIZE = 12
+STREAM_META_SIZE = STREAM_CODEC_SIZE + STREAM_SESSION_SIZE
 PACKET_HEADER_LEN = 12
 
-FLAG_CONFIG = 1 << 63
-FLAG_KEY_FRAME = 1 << 62
-PTS_MASK = (1 << 62) - 1
-PTS_SIGN = 1 << 61
+# Frame-header flags, straight from Streamer.PACKET_FLAG_*. Note that scrcpy
+# shifted these by one bit (the old CONFIG bit 63 is now SESSION), so a client
+# written for scrcpy <= 3.x misreads every packet.
+FLAG_SESSION = 1 << 63
+FLAG_CONFIG = 1 << 62
+FLAG_KEY_FRAME = 1 << 61
+PTS_MASK = (1 << 61) - 1
+PTS_SIGN = 1 << 60
+
+# A codec id of 0 (stream disabled) or 1 (configuration error) replaces the
+# 4-byte codec id when the device refuses to stream (Streamer.writeDisableStream).
+CODEC_DISABLED = 0
+CODEC_CONFIGURATION_ERROR = 1
 
 DEVICE_JAR = "/data/local/tmp/soldev-scrcpy-server.jar"
 # DesktopConnection opens ONE LocalServerSocket named "scrcpy" (when no scid is
@@ -53,12 +67,25 @@ SOCKET_CONTROL = SOCKET_NAME
 # DesktopConnection.open / sendDummyByte) so the client can detect a failed
 # tunnel. It must be consumed before the 64-byte device name.
 DUMMY_BYTE_SIZE = 1
+# Bound on the handshake only. Streaming reads have no timeout so a slow device
+# never breaks; the handshake must not be able to hang forever.
+HANDSHAKE_TIMEOUT = 8.0
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 class ScrcpyError(RuntimeError):
     """Raised when the scrcpy server cannot be started or spoke garbage."""
+
+
+class ServerNotReady(ScrcpyError):
+    """The tunnel accepted the TCP connection but nothing was listening yet.
+
+    ``adb forward`` accepts the client connection eagerly, so while the
+    on-device server is still booting (JVM + dex2oat + option parsing) the TCP
+    connect succeeds and is then closed. That failure is safe to retry because
+    the server never accepted on its socket.
+    """
 
 
 def server_version() -> str:
@@ -72,6 +99,24 @@ def server_version() -> str:
 
 def jar_available() -> bool:
     return SERVER_JAR.is_file()
+
+
+def logcat_tail(serial: str, lines: int = 150) -> str:
+    """Recent device log lines for scrcpy.
+
+    The server calls ``Ln.disableSystemStreams()``, so its output goes to
+    logcat instead of stdout - this is the only place its errors appear.
+    """
+    try:
+        output = adb.run(
+            ["logcat", "-d", "-t", str(lines), "-s", "scrcpy:*", "AndroidRuntime:*"],
+            serial=serial,
+            timeout=25,
+            check=False,
+        )
+    except adb.AdbError:
+        return ""
+    return output.strip()
 
 
 def recv_exact(sock: socket.socket, size: int) -> bytes:
@@ -88,10 +133,10 @@ def recv_exact(sock: socket.socket, size: int) -> bytes:
 
 
 def packet_pts(raw: int) -> int:
-    """Decode the signed 62-bit PTS from a raw header value."""
+    """Decode the signed PTS from a raw header value (61-bit now)."""
     pts = raw & PTS_MASK
     if pts & PTS_SIGN:
-        pts -= 1 << 62
+        pts -= 1 << 61
     return pts
 
 
@@ -135,12 +180,15 @@ class ScrcpyServer:
         self.codec_id: str = ""
         self.width: int = 0
         self.height: int = 0
+        self.session_flags: int = 0
+        self.client_resized: bool = False
         self.started_at: float = 0.0
         self.frames: int = 0
         self._lock = threading.Lock()
         self._reader_stop = threading.Event()
         self._reader_thread: threading.Thread | None = None
         self.device_messages: int = 0
+        self.dummy_received = False
         self.last_control_error: str | None = None
         self._log_handle = None
 
@@ -223,48 +271,106 @@ class ScrcpyServer:
 
     # -- video stream -------------------------------------------------------
 
-    def connect(self, timeout: float = 12.0) -> None:
-        """Connect the video/control sockets and read the stream header."""
-        last_error: Exception | None = None
-        if self.enable_video:
-            deadline = time.time() + timeout
-            sock = None
-            while time.time() < deadline:
+    def connect(self, timeout: float = 25.0) -> None:
+        """Open every enabled socket, then read the video handshake.
+
+        Order matters twice over:
+
+        * ``DesktopConnection.open()`` accepts video, then audio, then control
+          on the *same* socket, and only sends the dummy byte + device name
+          once **all** accepts are done. So every enabled socket must be
+          connected before we read anything, otherwise the client waits for
+          metadata the server has not sent yet and both sides deadlock;
+        * they are still opened in video -> audio -> control order, because
+          that is the order the server accepts them in.
+        """
+        self.dummy_received = False
+        deadline = time.time() + timeout
+        while True:
+            try:
+                self._open_sockets()
+                self._read_video_handshake()
+                break
+            except ServerNotReady as exc:
+                self._close_sockets()
+                if self.dummy_received:
+                    raise ScrcpyError(
+                        f"koneksi terputus setelah handshake dimulai: {exc}"
+                    ) from exc
+                self._ensure_alive()
+                if time.time() >= deadline:
+                    raise ScrcpyError(
+                        "scrcpy-server tidak menerima koneksi dalam "
+                        f"{timeout:.0f} s. Log device:\n{logcat_tail(self.serial)}"
+                    ) from exc
+                time.sleep(0.2)
+
+        # Streaming reads must be allowed to block indefinitely; only the
+        # handshake should ever time out.
+        for sock in (self.video_sock, self.control_sock):
+            if sock is not None:
+                sock.settimeout(None)
+
+    def _open_sockets(self) -> None:
+        """Dial video, then control - without reading anything yet."""
+        if self.enable_video and self.video_sock is None:
+            self.video_sock = self._dial(self.video_port)
+        if self.enable_control and self.control_sock is None:
+            self.control_sock = self._dial(self.control_port)
+
+    def _dial(self, port: int) -> socket.socket:
+        sock = socket.create_connection(("127.0.0.1", port), 2.0)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        # A bounded timeout here is what makes a hang impossible: a blocking
+        # read without one would wait forever if the server stays silent.
+        sock.settimeout(HANDSHAKE_TIMEOUT)
+        return sock
+
+    def _close_sockets(self) -> None:
+        for attribute in ("video_sock", "control_sock"):
+            sock = getattr(self, attribute)
+            if sock is not None:
                 try:
-                    sock = socket.create_connection(("127.0.0.1", self.video_port), 2.0)
-                    break
-                except OSError as exc:
-                    last_error = exc
-                    self._ensure_alive()
-                    time.sleep(0.25)
-            if sock is None:
-                raise ScrcpyError(f"gagal konek video socket: {last_error}")
-            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            # create_connection() leaves the connect timeout on the socket;
-            # clear it so idle periods never raise socket.timeout.
-            sock.settimeout(None)
-            self.video_sock = sock
+                    sock.close()
+                except OSError:
+                    pass
+                setattr(self, attribute, None)
+
+    def _read_video_handshake(self) -> None:
+        """Read dummy byte + 64-byte device name + 12-byte stream header."""
+        sock = self.video_sock
+        if sock is None:
+            return
+        try:
             # The server's dummy byte arrives first on the very first socket.
             recv_exact(sock, DUMMY_BYTE_SIZE)
-            self.device_name = (
-                recv_exact(sock, DEVICE_NAME_LEN).split(b"\0", 1)[0].decode("utf-8", "replace")
-            )
-            header = recv_exact(sock, STREAM_HEADER_LEN)
-            self.codec_id = header[0:4].decode("ascii", "replace").strip("\0 ")
-            self.width, self.height = struct.unpack(">II", header[4:12])
+        except TimeoutError as exc:
+            raise ScrcpyError(
+                "server menerima koneksi tapi tidak mengirim dummy byte dalam "
+                f"{HANDSHAKE_TIMEOUT:.0f} s"
+            ) from exc
+        except ScrcpyError as exc:
+            # Nothing received at all: the server had not opened its socket.
+            raise ServerNotReady(str(exc)) from exc
+        self.dummy_received = True
 
-        if self.enable_control:
-            deadline = time.time() + timeout
-            while time.time() < deadline:
-                try:
-                    self.control_sock = socket.create_connection(
-                        ("127.0.0.1", self.control_port), 2.0
-                    )
-                    self.control_sock.settimeout(None)
-                    break
-                except OSError as exc:
-                    last_error = exc
-                    time.sleep(0.25)
+        self.device_name = (
+            recv_exact(sock, DEVICE_NAME_LEN).split(b"\0", 1)[0].decode("utf-8", "replace")
+        )
+
+        # Stream metadata: codec id + session meta (flags, width, height).
+        meta = recv_exact(sock, STREAM_META_SIZE)
+        codec_raw = meta[0:STREAM_CODEC_SIZE]
+        codec_value = int.from_bytes(codec_raw, "big")
+        if codec_value in (CODEC_DISABLED, CODEC_CONFIGURATION_ERROR):
+            detail = "stream dinonaktifkan device" if codec_value == CODEC_DISABLED else "configuration error di device"
+            raise ScrcpyError(f"device menolak streaming ({detail})")
+        self.codec_id = codec_raw.decode("ascii", "replace").strip("\0 ")
+        flags = int.from_bytes(meta[4:8], "big")
+        self.width = int.from_bytes(meta[8:12], "big")
+        self.height = int.from_bytes(meta[12:16], "big")
+        self.session_flags = flags
+        self.client_resized = bool(flags & 1)
 
     def send_control(self, payload: bytes) -> None:
         """Write raw control bytes to the device over the control socket."""
@@ -315,8 +421,13 @@ class ScrcpyServer:
         )
         self._reader_thread.start()
 
-    def read_packet(self) -> tuple[bool, bool, int, bytes]:
-        """Read one framed packet: (is_config, is_keyframe, pts, payload)."""
+    def read_packet(self) -> tuple[bool, bool, bool, int, bytes]:
+        """Read one framed packet.
+
+        Returns ``(is_session, is_config, is_keyframe, pts, payload)``. A packet
+        with ``is_session`` set announces a new stream session - it carries no
+        video data and must not be fed to the decoder.
+        """
         if self.video_sock is None:
             raise ScrcpyError("video socket belum terhubung")
         header = recv_exact(self.video_sock, PACKET_HEADER_LEN)
@@ -324,6 +435,7 @@ class ScrcpyServer:
         size = int.from_bytes(header[8:12], "big")
         payload = recv_exact(self.video_sock, size) if size else b""
         return (
+            bool(raw & FLAG_SESSION),
             bool(raw & FLAG_CONFIG),
             bool(raw & FLAG_KEY_FRAME),
             packet_pts(raw),
@@ -331,7 +443,7 @@ class ScrcpyServer:
         )
 
     def iter_frames(self):
-        """Yield (is_config, is_keyframe, pts, payload) until the stream ends."""
+        """Yield (is_session, is_config, is_keyframe, pts, payload) forever."""
         while True:
             yield self.read_packet()
 

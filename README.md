@@ -122,11 +122,23 @@ Diambil dari sumber resmi scrcpy (bukan tebakan):
   `scrcpy` dan `accept()` tiga kali **berurutan: video → audio → control**.
   Jadi ketiganya memakai nama abstract socket yang sama; port TCP lokal yang
   berbeda tetap berbeda karena tiap `adb forward` membuka koneksinya sendiri.
+* ⚠️ **Server baru mengirim dummy byte + nama device setelah SEMUA accept
+  selesai.** Jadi klien wajib membuka socket video (+audio) **dan control dulu**,
+  baru membaca. Kalau klien membaca nama device dulu lalu baru membuka control,
+  keduanya saling tunggu — **deadlock**. Ini bug nyata yang ketemu saat tes di
+  HP asli (lihat `ScrcpyServer.connect`).
 * server menulis **1 dummy byte** di socket pertama → client **wajib** membuang
   byte itu sebelum membaca 64 byte nama device.
-* urutan baca video socket: `1 B dummy` → `64 B nama device` → `12 B stream
-  header` (`codec id` 4 B + `width` 4 B + `height` 4 B) → paket berulang
-  `[uint64 pts|flags][uint32 size][payload]`; bit 63 = codec config, bit 62 = keyframe.
+* urutan baca video socket: `1 B dummy` → `64 B nama device` → **`16 B stream
+  meta`** = `codec id` 4 B + `flags` 4 B (`0x80000000`, bit 0 = client resize)
+  + `width` 4 B + `height` 4 B → paket berulang `[uint64 pts|flags][uint32 size][payload]`.
+* ⚠️ **scrcpy ≥ 4 menggeser flag paket 1 bit**: `SESSION = 1<<63`,
+  `CONFIG = 1<<62`, `KEY_FRAME = 1<<61`, PTS = 61 bit signed. Klien yang ditulis
+  untuk scrcpy ≤ 3.x akan salah baca setiap paket. Paket ber-flag `SESSION`
+  bukan data video → jangan di-feed ke decoder.
+* codec id `0` = stream dinonaktifkan device, `1` = configuration error.
+* log server masuk **logcat**, bukan stdout (`Ln.disableSystemStreams()`) —
+  pakai `engine/scrcpy.py:logcat_tail()`, jangan buang waktu membaca file log.
 * kontrol: socket biner **dua arah**; device bisa mendorong `DeviceMessage`
   (clipboard). Kalau tidak dibaca, thread penulis di device akhirnya ngeblok —
   makanya `ScrcpyServer.start_control_reader()` wajib dijalankan.

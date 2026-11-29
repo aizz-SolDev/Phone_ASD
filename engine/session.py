@@ -191,7 +191,12 @@ class MirrorSession:
             else:
                 self.log("control socket tidak tersedia -> pakai adb shell input", "warn")
             while not self._stop.is_set():
-                _config, keyframe, _pts, payload = server.read_packet()
+                is_session, _config, keyframe, _pts, payload = server.read_packet()
+                if is_session:
+                    # A new stream session (rotation, encoder restart): no video
+                    # data in this packet, so just drop the decoder state.
+                    encoder.drop_codec()
+                    continue
                 if not payload:
                     continue
                 jpeg = encoder.feed(payload, keyframe)
@@ -205,6 +210,9 @@ class MirrorSession:
                 with self._lock:
                     self.state = "error"
                 self.log(str(exc), "error")
+                device_log = scrcpy.logcat_tail(self.config.serial)
+                if device_log:
+                    self.log("logcat device: " + device_log[-800:], "error")
             return
         finally:
             self._teardown()
@@ -319,6 +327,10 @@ class MirrorSession:
             return control.set_display_power(True)
         if action == "rotate":
             return control.rotate_device()
+        if action == "expand_notifications":
+            return control.empty(control.TYPE_EXPAND_NOTIFICATION_PANEL)
+        if action == "collapse_panels":
+            return control.collapse_panels()
         if action == "text":
             return control.inject_text(str(payload.get("text", "")))
         if action == "key":
