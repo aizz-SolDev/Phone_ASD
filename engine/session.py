@@ -158,6 +158,7 @@ class MirrorSession:
         with self._lock:
             if self.state != "error":
                 self.state = "idle"
+        self.started_at = 0.0
         self.log("sesi dihentikan")
         return self.status()
 

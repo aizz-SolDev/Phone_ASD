@@ -13,8 +13,10 @@ from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Sequence
 
-ROOT = Path(__file__).resolve().parent.parent
-VENDOR = ROOT / "vendor"
+from . import paths
+
+ROOT = paths.app_dir()
+VENDOR = paths.vendor_dir()
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 

@@ -15,11 +15,11 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from engine import adb, ios, scrcpy
+from engine import adb, ios, paths, scrcpy
 from engine.session import SessionConfig, session
 
-ROOT = Path(__file__).resolve().parent.parent
-STATIC = Path(__file__).resolve().parent / "static"
+ROOT = paths.app_dir()
+STATIC = paths.STATIC_DIR
 
 app = FastAPI(title="SolDev Mirror", version="0.1.0")
 app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")

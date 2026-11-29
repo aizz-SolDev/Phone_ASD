@@ -40,7 +40,30 @@ python run.py --port 9000     # ganti port API
 # 3. tanpa HP sama sekali: pakai mock device
 python run.py --mock          # UI streaming video sintetis 720x1280
 python scripts\mock_device.py # mock device saja (buat debugging)
+
+# 4. jadikan aplikasi mandiri (.exe)
+python build_exe.py           # -> dist\SolDevMirror\SolDevMirror.exe
 ```
+
+### Jadi aplikasi sendiri (`.exe`)
+
+```powershell
+python build_exe.py            # tanpa console, ikon sendiri, nama proses sendiri
+python build_exe.py --console  # versi debug (ada console untuk lihat error)
+python build_exe.py --clean    # hapus build/ dist/ dulu
+```
+
+Hasil: `dist\SolDevMirror\` berisi `SolDevMirror.exe`, `_internal\` (kode +
+asset), dan `vendor\` (adb + scrcpy-server). Double-click exe-nya: jalan sebagai
+aplikasi biasa — prosesnya bernama `SolDevMirror.exe`, bukan `python.exe`, dan
+ikonnya milik sendiri.
+
+* Ikon dibuat oleh `scripts/make_icon.py` (reproducible, bukan biner misterius)
+  dan di-embed ke exe oleh PyInstaller.
+* `vendor/` **tidak** di-bundle ke dalam exe: adb tidak boleh diredistribusi
+  menurut terms Google, jadi `build_exe.py` menyalinnya **di sebelah** exe.
+  Butuh lokasi lain? set `SOLDEV_VENDOR`.
+* Ukuran total ±174 MB (sebagian besar dari FFmpeg/PyAV + WebView2 runtime).
 
 ### Tes otomatis (tidak butuh HP)
 

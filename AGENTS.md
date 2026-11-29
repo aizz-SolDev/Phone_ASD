@@ -19,6 +19,7 @@ python run.py                 # jalankan app (API + window 2 proses)
 python run.py --browser       # tanpa WebView (debug UI di browser)
 python run.py --headless      # API saja, tanpa window
 python run.py --mock          # tanpa HP: pakai mock device
+python build_exe.py           # jadikan SolDevMirror.exe (aplikasi mandiri)
 
 # uji REST API aplikasi yang sedang jalan (HP nyata)
 python scripts\\smoke_api.py
@@ -60,7 +61,10 @@ Catatan: di mesin ini **execution policy memblokir script**, jadi selalu pakai
 | `engine/encoder.py` | `H264ToJpeg`: PyAV decode → JPEG, `last_dimensions` untuk rotasi |
 | `engine/control.py` | protokol biner kontrol scrcpy: serializer (`inject_touch`, ...) + `parse_message` |
 | `engine/session.py` | `MirrorSession` singleton: start/stop, fan-out, input, status |
-| `engine/ios.py` | deteksi kesiapan jalur iOS (belum diimplementasi) |
+| `engine/paths.py` | resolusi path yang jalan di source **dan** di exe frozen |
+| `scripts/make_icon.py` | generate `assets/soldev-mirror.ico` (reproducible) |
+| `build_exe.py` | build `SolDevMirror.exe` via PyInstaller (+ copy vendor) |
+| `SolDevMirror.spec` | spec PyInstaller: hidden imports uvicorn/webview, datas |
 | `scripts/mock_device.py` | mock scrcpy-server: tes seluruh pipeline tanpa HP |
 | `scripts/probe_tunnel.py` | probe handshake byte-level + hexdump (debugging protokol) |
 | `scripts/smoke_api.py` | uji REST API aplikasi yang sedang jalan (pakai HP nyata) |
@@ -152,6 +156,24 @@ Semua di bawah diambil dari sumber resmi scrcpy; jangan "kira-kira" lagi.
     `curl.exe -d '{"a":"b"}'` sampai ke curl sebagai `{a:b}` → FastAPI balas
     `JSON decode error` dengan `"input":{}`. Untuk JSON, pakai Python
     (`scripts/smoke_api.py`, `scripts/wireless_test.py`) atau `-d '@file'`.
+16. **pywebview >= 6**: parameter `icon` ada di **`webview.start()`**, BUKAN di
+    `create_window()` (kalau salah: `TypeError: unexpected keyword argument
+    'icon'` dan window tidak pernah muncul). Set juga
+    `SetCurrentProcessExplicitAppUserModelID` supaya taskbar tidak menampilkan
+    ikon Python.
+17. **Frozen build: proses anak window harus dijalankan TANPA path script.**
+    `[sys.executable, str(__file__), "--window", ...]` benar saat source, tapi
+    saat frozen `sys.executable` sudah aplikasinya → argparse menolak path itu →
+    anak mati → induk ikut mati **tanpa pesan** (build `--windowed` tidak punya
+    stdout). Lihat `run.py`; gunakan `paths.is_frozen()`.
+18. **Path harus lewat `engine/paths.py`**, jangan `Path(__file__).parent` yang
+    di-hardcode: frozen app punya `_internal/` (bundle) dan folder exe
+    (yang terlihat user) — `vendor/` ada di folder exe, `assets/`+`app/static`
+    di bundle. `vendor/` sengaja tidak di-bundle (adb tidak boleh
+    diredistribusi) dan disalin oleh `build_exe.py`; override: `SOLDEV_VENDOR`.
+19. **Build `--windowed` → `sys.stdout` is None** sehingga setiap
+    `print(..., flush=True)` meledak. `run._ensure_streams()` mengarahkannya ke
+    os.devnull. Saat debug, build `python build_exe.py --console`.
 
 ## Fase berikutnya
 

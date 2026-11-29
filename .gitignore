@@ -10,9 +10,11 @@ __pycache__/
 *.egg-info/
 .venv/
 venv/
+
+# --- build output (PyInstaller) --------------------------------------------
 build/
 dist/
-*.spec
+# NOTE: SolDevMirror.spec is source and MUST be committed - never ignore *.spec
 
 # --- runtime artefacts -----------------------------------------------------
 soldev-scrcpy.log

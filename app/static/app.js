@@ -193,12 +193,14 @@ function renderSession(session) {
 
   const size = session.device_size || { width: 0, height: 0 };
   const link = session.serial ? (session.serial.includes(":") ? "Wi-Fi" : "USB") : "–";
-  $("m-link").textContent = link;
-  $("m-res").textContent = size.width ? `${size.width}×${size.height}` : "–";
-  $("m-uptime").textContent = fmtUptime(session.uptime);
-  $("m-fps").textContent = session.stats ? `${session.stats.fps} fps` : "–";
-
   const busy = session.state === "running" || session.state === "starting";
+  const live = session.state === "running";
+  // While idle the metrics must not keep showing the previous session.
+  $("m-link").textContent = live ? link : "–";
+  $("m-res").textContent = live && size.width ? `${size.width}×${size.height}` : "–";
+  $("m-uptime").textContent = live ? fmtUptime(session.uptime) : "–";
+  $("m-fps").textContent = live && session.stats ? `${session.stats.fps} fps` : "–";
+
   $("btn-start").disabled = busy;
   $("btn-stop-left").disabled = !busy;
   $("device-frame").classList.toggle("live", busy && state.frames > 0);

@@ -24,10 +24,10 @@ import threading
 import time
 from pathlib import Path
 
-from . import adb, control
+from . import adb, control, paths
 
-ROOT = Path(__file__).resolve().parent.parent
-VENDOR = ROOT / "vendor"
+ROOT = paths.app_dir()
+VENDOR = paths.vendor_dir()
 SERVER_JAR = VENDOR / "scrcpy" / "scrcpy-server"
 VERSION_FILE = VENDOR / "scrcpy" / "version.txt"
 

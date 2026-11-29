@@ -7,3 +7,5 @@ av>=12.0
 pillow>=10.0
 qrcode>=7.4
 numpy>=1.26
+# build-only: makes SolDevMirror.exe (see build_exe.py)
+pyinstaller>=6.0
