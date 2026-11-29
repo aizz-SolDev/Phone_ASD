@@ -57,7 +57,7 @@ class SessionRequest(BaseModel):
     airplay_port: int = airplay.DEFAULT_PORT
     airplay_name: str = airplay.DEFAULT_NAME
     ios_port: int = ios_native.DEFAULT_PORT
-    ios_audio: bool = True
+    ios_audio: bool = False
     max_size: int = Field(1280, ge=240, le=2560)
     max_fps: int = Field(60, ge=10, le=120)
     bit_rate: int = Field(8_000_000, ge=1_000_000, le=50_000_000)

@@ -38,7 +38,9 @@ class SessionConfig:
     airplay_port: int = airplay.DEFAULT_PORT
     airplay_name: str = airplay.DEFAULT_NAME
     ios_port: int = ios_native.DEFAULT_PORT
-    ios_audio: bool = True
+    #: iPhone audio over this route needs macOS (AAC-ELD via AudioToolbox), so
+    #: it is off by default; the viewer still shows video either way.
+    ios_audio: bool = False
     #: True when another process already serves the AirPlay sink (mock/manual)
     external_source: bool = False
 
