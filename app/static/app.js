@@ -181,6 +181,7 @@ function renderIos(info) {
   tag.textContent = nativeReady || airplayReady ? "siap" : "butuh komponen";
   tag.className = `tag${nativeReady || airplayReady ? "" : " warn"}`;
   const rows = [
+    ["Apple USB service (usbmuxd)", native.usbmuxd_ready !== false],
     ["iOS 17-26 · AirPlay (uxplay)", airplayReady],
     ["iOS 27+ · pymobiledevice3", nativeReady],
     ["iOS 27+ · iPhone iOS 27 terdeteksi", Boolean(native.ios27_ready)],
@@ -188,6 +189,9 @@ function renderIos(info) {
     ["Apple driver (USB)", info.apple_driver],
   ];
   let extra = "";
+  if (native.usbmuxd_ready === false && native.usbmuxd_hint) {
+    extra += `<li class="warn-item">${escapeHtml(native.usbmuxd_hint)}</li>`;
+  }
   if (!airplayReady) extra += `<li>${escapeHtml(info.instructions || "")}</li>`;
   if (native.developer_mode === false && native.developer_mode_hint) {
     extra += `<li class="warn-item">${escapeHtml(native.developer_mode_hint)}</li>`;

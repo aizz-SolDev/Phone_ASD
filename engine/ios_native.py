@@ -38,6 +38,16 @@ _STATUS_CACHE: tuple[float, dict] | None = None
 #: Developer Mode needs a tunnel, so its answer is cached much longer.
 DEV_MODE_TTL = 30.0
 _DEV_MODE_CACHE: tuple[float, bool | None] | None = None
+#: Last usbmux query failure (empty when the query worked).
+last_usbmux_error = ""
+
+USBMUXD_HINT = (
+    "Apple Mobile Device Service (usbmuxd) sedang berhenti, jadi Windows tidak "
+    "bisa melihat iPhone.\n"
+    "Nyalakan lewat PowerShell sebagai Administrator:\n"
+    "  Start-Service 'Apple Mobile Device Service'\n"
+    "Atau cabut lalu colok ulang kabelnya - Windows biasanya menyalakannya sendiri."
+)
 
 
 class NativeIosError(RuntimeError):
@@ -124,12 +134,22 @@ def parse_usbmux_list(text: str) -> list[dict]:
 
 
 def list_devices() -> list[dict]:
-    """Connected iOS devices as reported by usbmux."""
+    """Connected iOS devices as reported by usbmux.
+
+    Sets :data:`last_usbmux_error` when the query itself failed, which is how the
+    UI distinguishes "no iPhone plugged in" from "the Apple service is stopped".
+    """
+    global last_usbmux_error
+    last_usbmux_error = ""
     if not cli_available():
         return []
     try:
-        _code, output = _run(["usbmux", "list"], timeout=25)
-    except NativeIosError:
+        code, output = _run(["usbmux", "list"], timeout=25)
+    except NativeIosError as exc:
+        last_usbmux_error = str(exc)
+        return []
+    if code != 0 or "usbmuxd socket" in output:
+        last_usbmux_error = output
         return []
     return parse_usbmux_list(output)
 
@@ -175,6 +195,8 @@ def _build_status(port: int, *, refresh: bool = False) -> dict:
             "ios27_ready": False,
             "developer_mode": None,
             "developer_mode_hint": None,
+            "usbmuxd_ready": not last_usbmux_error,
+            "usbmuxd_hint": USBMUXD_HINT if last_usbmux_error else None,
             "viewer_port": port,
             "notes": "pymobiledevice3 belum terpasang (GPL-3.0, dipakai lewat pip).",
             "next_steps": ["python -m pip install pymobiledevice3"],
@@ -190,6 +212,7 @@ def _build_status(port: int, *, refresh: bool = False) -> dict:
         for device in devices
     )
     developer_mode = developer_mode_status(refresh=refresh) if devices else None
+    usbmuxd_ready = not last_usbmux_error
     return {
         "available": True,
         "version": cli_version(),
@@ -197,6 +220,8 @@ def _build_status(port: int, *, refresh: bool = False) -> dict:
         "ios27_ready": ready,
         "developer_mode": developer_mode,
         "developer_mode_hint": None if developer_mode else DEVELOPER_MODE_HINT,
+        "usbmuxd_ready": usbmuxd_ready,
+        "usbmuxd_hint": None if usbmuxd_ready else USBMUXD_HINT,
         "viewer_port": port,
         "notes": (
             f"pymobiledevice3 {cli_version()} siap. Jalur ini butuh iOS 27+ "
