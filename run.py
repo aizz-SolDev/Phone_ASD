@@ -38,6 +38,12 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 BASE_SIZE = (1180, 780)
 COMPACT_SIZE = (540, 720)
+# frameless windows have no native resize border, so offer size presets instead
+SIZE_PRESETS = {
+    "compact": COMPACT_SIZE,
+    "normal": BASE_SIZE,
+    "large": (1500, 950),
+}
 
 # keeps the dev-mode mock device alive for the lifetime of the process
 MOCK_SERVERS: list = []
@@ -109,6 +115,17 @@ class WindowBridge:
             win.resize(*BASE_SIZE)
         elif action == "minimize":
             win.minimize()
+        elif action == "maximize":
+            # A frameless window has no native button, so this is the only way.
+            state = ""
+            try:
+                state = str(win.state)
+            except Exception:  # noqa: BLE001 - older pywebview
+                state = ""
+            if "maxim" in state.lower():
+                win.restore()
+            else:
+                win.maximize()
         elif action == "close":
             win.destroy()
             return {"ok": True, "closed": True}
@@ -117,6 +134,14 @@ class WindowBridge:
             win.on_top = self.on_top
         elif action == "fullscreen":
             win.toggle_fullscreen()
+        elif action.startswith("size_"):
+            preset = action.removeprefix("size_")
+            size = SIZE_PRESETS.get(preset)
+            if size is None:
+                return {"ok": False, "reason": f"ukuran tidak dikenal: {preset}"}
+            self.collapsed = preset == "compact"
+            win.restore()
+            win.resize(*size)
         return {"ok": True, "collapsed": self.collapsed, "on_top": self.on_top}
 
 
@@ -139,6 +164,12 @@ def run_window(url: str) -> int:
         background_color="#0b0f17",
         js_api=bridge,
         resizable=True,
+        # frameless: our own titlebar replaces the native one so there is only
+        # ONE bar. Dragging is done by elements with .pywebview-drag-region, and
+        # easy_drag stays off so sliders/canvas keep working normally.
+        frameless=True,
+        easy_drag=False,
+        shadow=True,
     )
     bridge.bind(window)
     # pywebview >= 6 takes the window/taskbar icon on start(), not create_window().

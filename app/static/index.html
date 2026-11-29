@@ -9,12 +9,14 @@
 <body>
   <div class="app">
     <header class="titlebar">
-      <div class="brand">
+      <!-- .pywebview-drag-region = this element drags the (frameless) window -->
+      <div class="brand pywebview-drag-region">
         <span class="logo">◎</span>
         <span class="name">SolDev Mirror</span>
         <span class="badge">v0.1.0</span>
         <span class="status-pill" id="status-pill"><i></i><span id="status-text">Idle</span></span>
       </div>
+      <div class="titlebar-drag pywebview-drag-region"></div>
       <div class="win-actions">
         <button class="icon-btn" id="btn-restart" title="Restart stream">⟳</button>
         <button class="icon-btn" id="btn-stop" title="Stop">■</button>
@@ -22,6 +24,7 @@
         <button class="icon-btn" id="btn-fullscreen" title="Fullscreen">⛶</button>
         <button class="icon-btn" id="btn-collapse" title="Buka/tutup panel settings">⚙</button>
         <button class="icon-btn" id="btn-min" title="Minimize">–</button>
+        <button class="icon-btn" id="btn-max" title="Maximize / restore">□</button>
         <button class="icon-btn danger" id="btn-close" title="Tutup">✕</button>
       </div>
     </header>
@@ -161,6 +164,19 @@
             </div>
             <div class="slider-row"><span>Volume</span><input type="range" id="audio-vol" min="0" max="100" value="80" /><b id="audio-vol-v">80</b></div>
             <p class="hint">Belum aktif di build ini — audio forwarding scrcpy belum di-wire.</p>
+          </div>
+
+          <div class="card">
+            <h3>Jendela</h3>
+            <div class="segmented" id="seg-size" data-value="normal">
+              <button data-v="compact">Kompak</button>
+              <button data-v="normal" class="on">Normal</button>
+              <button data-v="large">Besar</button>
+            </div>
+            <p class="hint">
+              Jendela ini frameless (tanpa bar bawaan Windows), jadi ukuran diatur
+              dari sini. Klik <b>□</b> di kanan atas untuk maximize / restore.
+            </p>
           </div>
 
           <div class="card muted-card">

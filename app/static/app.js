@@ -542,6 +542,8 @@ function bindControls() {
     state.fit = value;
     redraw();
   });
+  // frameless window: size presets replace the native resize border
+  segment("seg-size", (value) => windowAction(`size_${value}`));
 
   pill("pill-rotate", (on) =>
     toast(`Auto-rotate game ${on ? "ON" : "OFF"} — belum di-wire`)
@@ -619,6 +621,7 @@ function bindControls() {
   $("btn-min").addEventListener("click", () => windowAction("minimize"));
   $("btn-close").addEventListener("click", () => windowAction("close"));
   $("btn-fullscreen").addEventListener("click", () => windowAction("fullscreen"));
+  $("btn-max").addEventListener("click", () => windowAction("maximize"));
 
   $("chk-on-top").addEventListener("change", async () => {
     const result = await windowAction("toggle_top");
