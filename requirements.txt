@@ -1,0 +1,9 @@
+# SolDev-Mirror runtime dependencies (Python 3.10+)
+fastapi>=0.110
+uvicorn>=0.27
+websockets>=12.0
+pywebview>=5.0
+av>=12.0
+pillow>=10.0
+qrcode>=7.4
+numpy>=1.26

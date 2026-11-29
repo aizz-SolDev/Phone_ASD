@@ -1,0 +1,159 @@
+# SolDev Mirror
+
+Mirroring **Android + iOS** (iOS masih rencana) ke Windows, dengan shell desktop
+bergaya aplikasi modern: 2 kolom, dark mode, aksen biru, panel settings
+collapsible, dan gesture bar.
+
+Proyek ini bagian dari hub **Project I Soldev**. Referensi desain ada di
+`C:\Users\diori\.gemini\antigravity\scratch\ProjectI_Soldev_Assets` dan catatan
+pusatnya di `HEAD_PROJECT_NOTES.md`.
+
+## Status implementasi
+
+| Fitur | Status |
+|---|---|
+| Deteksi device (adb, USB + Wi-Fi) | ✅ jalan |
+| Wireless debugging (tcpip, pair, connect, mDNS discover) | ✅ jalan |
+| Streaming Android USB/Wi-Fi via scrcpy-server | ✅ jalan |
+| **Input latensi rendah (protokol biner `scrcpy_control`)** | ✅ jalan (fallback `adb shell input`) |
+| Tap, drag/swipe, gesture bar (Home/Back/Recent/Swipe) | ✅ jalan |
+| Device → PC: clipboard & `DeviceMessage` reader | ✅ jalan |
+| Panel settings (theme, fit, crop, video, preview tuning) | ✅ jalan |
+| Log drawer, toast, Always On Top, minim/close, mode ringkas | ✅ jalan |
+| Mock device + 3 suite tes otomatis (tanpa HP) | ✅ jalan |
+| Audio sink (audio forwarding) | ⛔ belum (UI placeholder) |
+| Auto-rotate game | ⛔ belum (UI placeholder) |
+| Virtual webcam | ⛔ belum |
+| iOS (AirPlay / USB) | ⛔ belum — lihat bagian iOS |
+
+## Cara pakai
+
+```powershell
+# 1. sekali saja: unduh adb + scrcpy-server + dependency python
+powershell -ExecutionPolicy Bypass -File scripts\setup-vendor.ps1
+
+# 2. jalankan
+python run.py                 # window WebView2 (pywebview)
+python run.py --browser       # fallback: buka di browser default
+python run.py --port 9000     # ganti port API
+
+# 3. tanpa HP sama sekali: pakai mock device
+python run.py --mock          # UI streaming video sintetis 720x1280
+python scripts\mock_device.py # mock device saja (buat debugging)
+```
+
+### Tes otomatis (tidak butuh HP)
+
+```powershell
+python tests\test_control_vectors.py   # byte-level, vector resmi scrcpy
+python tests\test_pipeline_mock.py     # protokol + decode + input mapping
+python tests\test_session_mock.py      # MirrorSession end-to-end
+```
+
+`test_control_vectors.py` membandingkan keluaran serializer kita dengan byte
+array dari test suite milik scrcpy sendiri
+(`app/tests/test_control_msg_serialize.c`), jadi lulus di situ berarti
+serializer kita identik dengan punya scrcpy.
+
+## Publish ke GitHub
+
+Repo ini sudah siap di-push: `vendor/` (adb + scrcpy-server) dan artefak runtime
+sudah masuk `.gitignore`, jadi yang ter-commit murni kode + dokumentasi.
+
+```powershell
+git init -b main
+git add .
+git commit -m "feat: mirroring shell + protokol kontrol scrcpy latensi rendah"
+git remote add origin https://github.com/<user>/<repo>.git
+git push -u origin main
+```
+
+Bikin dulu repo **kosong** di github.com (jangan centang README/gitignore/license
+supaya tidak bentrok).
+
+Setelah di-clone di mesin lain:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\setup-vendor.ps1   # unduh adb + scrcpy-server
+python run.py --mock                                                # cek tanpa HP
+python tests\test_control_vectors.py
+```
+
+Siapkan HP Android: **Settings → Developer options → USB debugging ON**, colok
+kabel, tekan **Refresh**, pilih device, tekan **Start**.
+
+### Tanpa kabel (wireless debugging)
+
+1. Android 11+: aktifkan **Wireless debugging**.
+2. Dari USB → buka tab Wi-Fi di panel → **Aktifkan Wi-Fi ADB dari USB**
+   (menjalankan `adb tcpip 5555`, IP terisi otomatis).
+3. Pasangkan device yang belum pernah di-pair → **Cari perangkat** untuk
+   menemukan `_adb-tls-pairing._tcp` lewat mDNS, isi **Pair port** + **Code**
+   (kode 6 digit dari layar HP), tekan **Pair**.
+4. Isi host/port lalu **Connect**.
+
+## Arsitektur
+
+```
+run.py                     # entry: uvicorn + window pywebview (+ js_api bridge)
+app/server.py              # FastAPI: REST + /ws/stream (JPEG) + /ws/events
+app/static/                # shell UI (index.html, style.css, app.js)
+engine/adb.py              # wrapper adb (devices, tcpip, pair, forward, input)
+engine/scrcpy.py           # push + jalankan scrcpy-server, baca framed H.264
+engine/encoder.py          # H.264 -> JPEG (PyAV + Pillow), downscale + fps cap
+engine/control.py          # protokol biner kontrol scrcpy (serializer + parser)
+engine/session.py          # orkestrasi sesi + fan-out frame ke subscriber
+engine/ios.py              # deteksi kesiapan jalur iOS (belum diimplementasi)
+scripts/setup-vendor.ps1   # bootstrap vendor/ + pip install
+scripts/mock_device.py     # mock scrcpy-server (tes tanpa HP)
+tests/                     # 3 suite tes (control vectors, pipeline, session)
+vendor/                    # adb (platform-tools) + scrcpy-server (tidak di-commit)
+```
+
+Aliran frame: `scrcpy-server` → socket TCP (adb forward) → `engine/scrcpy.py`
+→ PyAV decode → JPEG → WebSocket biner → `<canvas>` di WebView.
+
+### Detail protokol scrcpy
+
+Diambil dari sumber resmi scrcpy (bukan tebakan):
+
+* server dijalankan: `adb shell CLASSPATH=/data/local/tmp/... app_process / com.genymobile.scrcpy.Server <versi> tunnel_forward=true ...`
+* `tunnel_forward=true` → server membuka **satu** `LocalServerSocket` bernama
+  `scrcpy` dan `accept()` tiga kali **berurutan: video → audio → control**.
+  Jadi ketiganya memakai nama abstract socket yang sama; port TCP lokal yang
+  berbeda tetap berbeda karena tiap `adb forward` membuka koneksinya sendiri.
+* server menulis **1 dummy byte** di socket pertama → client **wajib** membuang
+  byte itu sebelum membaca 64 byte nama device.
+* urutan baca video socket: `1 B dummy` → `64 B nama device` → `12 B stream
+  header` (`codec id` 4 B + `width` 4 B + `height` 4 B) → paket berulang
+  `[uint64 pts|flags][uint32 size][payload]`; bit 63 = codec config, bit 62 = keyframe.
+* kontrol: socket biner **dua arah**; device bisa mendorong `DeviceMessage`
+  (clipboard). Kalau tidak dibaca, thread penulis di device akhirnya ngeblok —
+  makanya `ScrcpyServer.start_control_reader()` wajib dijalankan.
+* versi jar **harus** sama dengan argumen versi; tersimpan di `vendor/scrcpy/version.txt`
+
+## iOS (belum ada)
+
+Tidak ada API resmi Apple untuk mirroring iPhone ke Windows. Dua jalur realistis:
+
+1. **AirPlay receiver** (Wi-Fi, kualitas HD) — implementasi terbuka yang dikenal:
+   `uxplay` (**GPL-3.0**, butuh GStreamer) atau implementasi sendiri (berat).
+2. **USB** lewat tunnel QuickTime/CoreMediaIO — `libimobiledevice` (**LGPL-2.1**,
+   aman untuk closed source) atau `pymobiledevice3` (**GPL-3.0**). Butuh driver
+   Apple Mobile Device Support; iOS 17+ butuh tunnel yang perlu hak admin.
+
+`engine/ios.py` hanya melaporkan mana yang sudah tersedia di host supaya UI jujur.
+Keputusan lisensi harus diambil sebelum menulis kode iOS.
+
+## Lisensi dependensi
+
+| Komponen | Lisensi | Aman untuk closed source? |
+|---|---|---|
+| scrcpy / scrcpy-server | Apache-2.0 | ✅ |
+| Android platform-tools (adb) | Google SDK terms | ⚠️ redistribusi terbatas |
+| PyAV / FFmpeg | LGPL-2.1 / (build) | ✅ dengan syarat |
+| uxplay | GPL-3.0 | ❌ |
+| pymobiledevice3 | GPL-3.0 | ❌ |
+| libimobiledevice | LGPL-2.1 | ✅ |
+
+Catatan: `vendor/` tidak masuk git — jalankan `setup-vendor.ps1` di mesin baru.

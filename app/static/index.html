@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="id" data-mode="dark" data-collapsed="false">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SolDev Mirror</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="titlebar">
+      <div class="brand">
+        <span class="logo">◎</span>
+        <span class="name">SolDev Mirror</span>
+        <span class="badge">v0.1.0</span>
+        <span class="status-pill" id="status-pill"><i></i><span id="status-text">Idle</span></span>
+      </div>
+      <div class="win-actions">
+        <button class="icon-btn" id="btn-restart" title="Restart stream">⟳</button>
+        <button class="icon-btn" id="btn-stop" title="Stop">■</button>
+        <button class="icon-btn" id="btn-log" title="Log">≡</button>
+        <button class="icon-btn" id="btn-fullscreen" title="Fullscreen">⛶</button>
+        <button class="icon-btn" id="btn-collapse" title="Buka/tutup panel settings">⚙</button>
+        <button class="icon-btn" id="btn-min" title="Minimize">–</button>
+        <button class="icon-btn danger" id="btn-close" title="Tutup">✕</button>
+      </div>
+    </header>
+
+    <div class="body">
+      <!-- ============ LEFT: status & preview ============ -->
+      <section class="panel panel-left">
+        <div class="stage">
+          <div class="device-frame" id="device-frame">
+            <canvas id="preview"></canvas>
+            <div class="stage-empty" id="stage-empty">
+              <div class="ring"></div>
+              <p>Belum ada perangkat</p>
+              <small>Hubungkan via USB atau Wi-Fi, lalu tekan Start</small>
+            </div>
+          </div>
+        </div>
+
+        <div class="metrics">
+          <div class="metric"><span class="k">Link</span><b id="m-link">–</b></div>
+          <div class="metric"><span class="k">Resolusi</span><b id="m-res">–</b></div>
+          <div class="metric"><span class="k">Preview</span><b id="m-fps">–</b></div>
+          <div class="metric"><span class="k">Uptime</span><b id="m-uptime">–</b></div>
+        </div>
+
+        <div class="devices">
+          <div class="row-head">
+            <span>Perangkat</span>
+            <button class="ghost-btn" id="btn-refresh">Refresh</button>
+          </div>
+          <select id="device-select" size="3"></select>
+          <div class="dev-hint" id="dev-hint">adb: memeriksa…</div>
+        </div>
+
+        <div class="cta">
+          <button class="primary" id="btn-start">Start</button>
+          <button class="secondary" id="btn-stop-left">Stop</button>
+        </div>
+
+        <div class="utility">
+          <label class="switch"><input type="checkbox" id="chk-on-top" /><span></span>Always On Top</label>
+          <button class="ghost-btn" id="btn-about">About</button>
+        </div>
+      </section>
+
+      <!-- ============ RIGHT: settings & controls ============ -->
+      <aside class="panel panel-right" id="settings-panel">
+        <div class="panel-head">
+          <span>Settings &amp; Controls</span>
+          <button class="ghost-btn" id="btn-collapse-2">Sembunyikan</button>
+        </div>
+
+        <div class="cards">
+          <div class="card">
+            <h3>Connection</h3>
+            <div class="segmented" id="seg-conn" data-value="usb">
+              <button data-v="usb" class="on">USB</button>
+              <button data-v="wifi">Wi-Fi</button>
+            </div>
+
+            <div class="sub" data-conn="usb">
+              <p class="hint">Colok kabel, aktifkan <b>USB debugging</b>, lalu tekan Refresh.</p>
+              <button class="ghost-btn wide" id="btn-enable-wifi">Aktifkan Wi-Fi ADB dari USB</button>
+            </div>
+
+            <div class="sub hidden" data-conn="wifi">
+              <div class="grid2">
+                <label>Host<input id="wifi-host" placeholder="192.168.1.20" /></label>
+                <label>Port<input id="wifi-port" value="5555" /></label>
+              </div>
+              <button class="ghost-btn wide" id="btn-connect">Connect</button>
+              <div class="grid2">
+                <label>Pair port<input id="pair-port" placeholder="37123" /></label>
+                <label>Code<input id="pair-code" placeholder="123456" /></label>
+              </div>
+              <div class="btn-row">
+                <button class="ghost-btn" id="btn-pair">Pair</button>
+                <button class="ghost-btn" id="btn-discover">Cari perangkat</button>
+              </div>
+              <ul class="mdns" id="mdns-list"></ul>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Appearance</h3>
+            <div class="segmented" id="seg-theme" data-value="dark">
+              <button data-v="dark" class="on">Dark</button>
+              <button data-v="light">Light</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Display Fit &amp; Aspect</h3>
+            <div class="segmented" id="seg-fit" data-value="auto">
+              <button data-v="auto" class="on">Auto-Fit</button>
+              <button data-v="edge">Edge-to-Edge</button>
+              <button data-v="original">Original Ratio</button>
+            </div>
+            <div class="row">
+              <span>Auto-Rotate Game</span>
+              <button class="pill" id="pill-rotate" data-on="false">OFF</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Edge Crop <small>(fine tuning)</small></h3>
+            <div class="slider-row"><span>Top</span><input type="range" id="crop-top" min="0" max="200" value="0" /><b id="crop-top-v">0</b></div>
+            <div class="slider-row"><span>Bottom</span><input type="range" id="crop-bottom" min="0" max="200" value="0" /><b id="crop-bottom-v">0</b></div>
+            <div class="slider-row"><span>Left</span><input type="range" id="crop-left" min="0" max="200" value="0" /><b id="crop-left-v">0</b></div>
+            <div class="slider-row"><span>Right</span><input type="range" id="crop-right" min="0" max="200" value="0" /><b id="crop-right-v">0</b></div>
+            <div class="btn-row">
+              <button class="ghost-btn" id="btn-crop-reset">Reset</button>
+              <button class="primary small" id="btn-crop-save">Save Crop</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Video Quality</h3>
+            <div class="slider-row"><span>Max size</span><input type="range" id="opt-maxsize" min="480" max="1920" step="16" value="1280" /><b id="opt-maxsize-v">1280</b></div>
+            <div class="slider-row"><span>Max FPS</span><input type="range" id="opt-maxfps" min="15" max="120" step="5" value="60" /><b id="opt-maxfps-v">60</b></div>
+            <div class="slider-row"><span>Bitrate</span><input type="range" id="opt-bitrate" min="1" max="30" value="8" /><b id="opt-bitrate-v">8M</b></div>
+            <div class="slider-row"><span>Preview</span><input type="range" id="opt-preview" min="360" max="1280" step="20" value="720" /><b id="opt-preview-v">720</b></div>
+            <div class="slider-row"><span>Quality</span><input type="range" id="opt-quality" min="30" max="95" value="70" /><b id="opt-quality-v">70</b></div>
+            <div class="grid2">
+              <label>Codec
+                <select id="opt-codec"><option value="h264">H.264</option><option value="h265">H.265</option></select>
+              </label>
+              <label class="switch inline"><input type="checkbox" id="opt-stayawake" checked /><span></span>Stay awake</label>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Audio Sink <small>(via PC)</small> <span class="tag">+ Bluetooth</span></h3>
+            <div class="row">
+              <span>Enable Audio Sink</span>
+              <button class="pill" id="pill-audio" data-on="false">OFF</button>
+            </div>
+            <div class="slider-row"><span>Volume</span><input type="range" id="audio-vol" min="0" max="100" value="80" /><b id="audio-vol-v">80</b></div>
+            <p class="hint">Belum aktif di build ini — audio forwarding scrcpy belum di-wire.</p>
+          </div>
+
+          <div class="card muted-card">
+            <h3>iOS <span class="tag warn">Fase 2</span></h3>
+            <p class="hint" id="ios-note">Memeriksa dukungan…</p>
+            <ul class="mdns" id="ios-caps"></ul>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <footer class="gesture-bar">
+      <button class="gesture" data-action="swipe_left">‹ Swipe Left</button>
+      <button class="gesture" data-action="home">Home</button>
+      <button class="gesture" data-action="recent">Recent</button>
+      <button class="gesture" data-action="swipe_right">Swipe Right ›</button>
+    </footer>
+
+    <div class="log-drawer" id="log-drawer">
+      <div class="log-head">
+        <span>Log</span>
+        <button class="ghost-btn" id="btn-log-close">Tutup</button>
+      </div>
+      <pre id="log-body"></pre>
+    </div>
+    <div class="toast" id="toast"></div>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

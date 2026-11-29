@@ -1,0 +1,444 @@
+"""Mirroring session manager.
+
+Wires adb, the scrcpy server and the H.264 -> JPEG encoder together and fans
+JPEG frames out to WebSocket subscribers. Slow subscribers drop frames instead
+of stalling the capture thread.
+"""
+
+from __future__ import annotations
+
+import queue
+import threading
+import time
+from dataclasses import asdict, dataclass
+
+from . import adb, control, scrcpy
+from .encoder import H264ToJpeg
+
+SUBSCRIBER_QUEUE_SIZE = 2
+MAX_EVENTS = 200
+
+
+@dataclass
+class SessionConfig:
+    """Everything the settings panel can change."""
+
+    serial: str = ""
+    max_size: int = 1280
+    max_fps: int = 60
+    bit_rate: int = 8_000_000
+    codec: str = "h264"
+    preview_width: int = 720
+    quality: int = 70
+    target_fps: int = 60
+    stay_awake: bool = True
+    use_control_socket: bool = True
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+class MirrorSession:
+    """One active mirroring session (a single device at a time)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.server: scrcpy.ScrcpyServer | None = None
+        self.encoder: H264ToJpeg | None = None
+        self.config = SessionConfig()
+        self.state = "idle"  # idle | starting | running | error
+        self.error: str | None = None
+        self.device_name = ""
+        self.device_size = (0, 0)
+        self.latest_jpeg: bytes | None = None
+        self.started_at = 0.0
+        self.events: list[dict] = []
+        self.control_events = 0
+        self.clipboard = ""
+        self.mock_endpoints: tuple[int, int] | None = None
+        self._subscribers: set[queue.Queue] = set()
+
+    # -- dev mode ----------------------------------------------------------
+    def enable_mock(self, video_port: int, control_port: int) -> None:
+        """Mirror the fake device from ``scripts/mock_device.py`` instead of adb.
+
+        Used by ``python run.py --mock`` so the whole UI can be exercised with
+        no phone attached.
+        """
+        self.mock_endpoints = (video_port, control_port)
+
+    def disable_mock(self) -> None:
+        self.mock_endpoints = None
+
+    # -- logging -----------------------------------------------------------
+    def log(self, message: str, level: str = "info") -> None:
+        entry = {"ts": round(time.time(), 3), "level": level, "message": message}
+        with self._lock:
+            self.events.append(entry)
+            del self.events[:-MAX_EVENTS]
+        print(f"[soldev:{level}] {message}", flush=True)
+
+    # -- frame subscribers -------------------------------------------------
+    def subscribe(self) -> queue.Queue:
+        channel: queue.Queue = queue.Queue(maxsize=SUBSCRIBER_QUEUE_SIZE)
+        with self._lock:
+            self._subscribers.add(channel)
+            if self.latest_jpeg:
+                try:
+                    channel.put_nowait(self.latest_jpeg)
+                except queue.Full:
+                    pass
+        return channel
+
+    def unsubscribe(self, channel: queue.Queue) -> None:
+        with self._lock:
+            self._subscribers.discard(channel)
+
+    def _publish(self, jpeg: bytes) -> None:
+        with self._lock:
+            channels = list(self._subscribers)
+        for channel in channels:
+            try:
+                channel.put_nowait(jpeg)
+            except queue.Full:
+                try:
+                    channel.get_nowait()
+                    channel.put_nowait(jpeg)
+                except (queue.Empty, queue.Full):
+                    pass
+
+    # -- lifecycle ---------------------------------------------------------
+    def start(self, config: SessionConfig) -> dict:
+        with self._lock:
+            if self.state in ("starting", "running"):
+                raise RuntimeError("sesi mirroring sudah berjalan")
+            if not config.serial:
+                raise ValueError("device belum dipilih")
+            endpoint = self.mock_endpoints
+            if endpoint is None:
+                device = adb.get_device(config.serial)
+                if device is None or not device.online:
+                    raise ValueError(f"device {config.serial} tidak online")
+
+            self.config = config
+            self.error = None
+            self.state = "starting"
+            self.latest_jpeg = None
+            self.device_size = (0, 0)
+            self.encoder = H264ToJpeg(
+                config.preview_width, config.quality, config.target_fps
+            )
+            self.server = scrcpy.ScrcpyServer(
+                config.serial,
+                video_port=endpoint[0] if endpoint else 27183,
+                control_port=endpoint[1] if endpoint else 27184,
+                max_size=config.max_size,
+                max_fps=config.max_fps,
+                bit_rate=config.bit_rate,
+                codec=config.codec,
+                stay_awake=config.stay_awake,
+                external=endpoint is not None,
+            )
+            self._stop.clear()
+            self._thread = threading.Thread(
+                target=self._run, name="soldev-stream", daemon=True
+            )
+            self._thread.start()
+        return self.status()
+
+    def stop(self) -> dict:
+        self._stop.set()
+        self._teardown()
+        thread = self._thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=4)
+        self._thread = None
+        with self._lock:
+            if self.state != "error":
+                self.state = "idle"
+        self.log("sesi dihentikan")
+        return self.status()
+
+    def _teardown(self) -> None:
+        server, self.server = self.server, None
+        if server is not None:
+            try:
+                server.stop()
+            except Exception as exc:  # noqa: BLE001
+                self.log(f"teardown: {exc}", "warn")
+
+    def _run(self) -> None:
+        server, encoder = self.server, self.encoder
+        if server is None or encoder is None:
+            return
+        try:
+            self.log(
+                f"push scrcpy-server v{scrcpy.server_version()} -> {self.config.serial}"
+            )
+            server.start()
+            server.connect()
+            server.start_control_reader(self._on_device_message)
+            self.device_name = server.device_name or self.config.serial
+            self.device_size = (server.width, server.height)
+            with self._lock:
+                self.state = "running"
+            self.started_at = time.time()
+            self.log(f"stream {server.width}x{server.height} codec={server.codec_id}")
+            if server.control_sock is not None:
+                self.log("control socket aktif (input latensi rendah)")
+            else:
+                self.log("control socket tidak tersedia -> pakai adb shell input", "warn")
+            while not self._stop.is_set():
+                _config, keyframe, _pts, payload = server.read_packet()
+                if not payload:
+                    continue
+                jpeg = encoder.feed(payload, keyframe)
+                if jpeg is not None:
+                    self.latest_jpeg = jpeg
+                    self.device_size = encoder.last_dimensions or self.device_size
+                    self._publish(jpeg)
+        except Exception as exc:  # noqa: BLE001 - surfaced to the UI
+            if not self._stop.is_set():
+                self.error = str(exc)
+                with self._lock:
+                    self.state = "error"
+                self.log(str(exc), "error")
+            return
+        finally:
+            self._teardown()
+            if not self._stop.is_set():
+                with self._lock:
+                    self.state = "idle"
+
+    # -- input -------------------------------------------------------------
+    def command(self, action: str, payload: dict | None = None) -> str:
+        """Send an input action.
+
+        Prefers the low-latency scrcpy control socket, and falls back to
+        ``adb shell input`` when the control socket is not available (for
+        example before a session is running).
+        """
+        payload = payload or {}
+        if not self.config.serial:
+            raise ValueError("belum ada device aktif")
+        server = self.server
+        if (
+            self.config.use_control_socket
+            and server is not None
+            and server.control_sock is not None
+        ):
+            try:
+                batch = self._control_messages(action, payload)
+            except ValueError:
+                batch = None
+            if batch:
+                server.send_control(batch)
+                self.control_events += 1
+                return f"control:{action} ({len(batch)} B)"
+        return self._adb_input(action, payload)
+
+    def _control_messages(self, action: str, payload: dict) -> bytes:
+        """Raw scrcpy control bytes for one action.
+
+        Touch events are generated in device pixels; pointer coordinates from
+        the UI are normalised (0..1) and scaled here.
+        """
+        width, height = self.device_size
+        width, height = width or 1080, height or 1920
+
+        def point(nx: float, ny: float) -> tuple[int, int]:
+            return int(float(nx) * width), int(float(ny) * height)
+
+        def touch_down(x: int, y: int) -> bytes:
+            return control.inject_touch(control.ACTION_DOWN, x, y, width, height)
+
+        def touch_up(x: int, y: int) -> bytes:
+            return control.inject_touch(
+                control.ACTION_UP, x, y, width, height, pressure=0.0, buttons=0
+            )
+
+        def tap(x: int, y: int) -> bytes:
+            return touch_down(x, y) + touch_up(x, y)
+
+        def swipe(x1: int, y1: int, x2: int, y2: int, ms: int = 180) -> bytes:
+            steps = max(min(int(ms / 10), 24), 4)
+            parts = [touch_down(x1, y1)]
+            for index in range(1, steps):
+                ratio = index / steps
+                parts.append(
+                    control.inject_touch(
+                        control.ACTION_MOVE,
+                        int(x1 + (x2 - x1) * ratio),
+                        int(y1 + (y2 - y1) * ratio),
+                        width,
+                        height,
+                    )
+                )
+            parts.append(touch_up(x2, y2))
+            return b"".join(parts)
+
+        def key(name: str | int) -> bytes:
+            code = control.keycode_of(name)
+            return control.inject_keycode(
+                control.KEY_ACTION_DOWN, code
+            ) + control.inject_keycode(control.KEY_ACTION_UP, code)
+
+        if action == "tap":
+            x, y = point(payload.get("x", 0.5), payload.get("y", 0.5))
+            return tap(x, y)
+        if action == "swipe":
+            x1, y1 = point(payload.get("x1", 0.2), payload.get("y1", 0.5))
+            x2, y2 = point(payload.get("x2", 0.8), payload.get("y2", 0.5))
+            return swipe(x1, y1, x2, y2, int(payload.get("ms", 180)))
+        if action == "swipe_left":
+            y = int(height * 0.72)
+            return swipe(int(width * 0.15), y, width - 2, y)
+        if action == "swipe_right":
+            y = int(height * 0.72)
+            return swipe(width - 2, y, int(width * 0.15), y)
+        if action == "swipe_up":
+            x = width // 2
+            return swipe(x, int(height * 0.75), x, int(height * 0.25))
+        if action == "swipe_down":
+            x = width // 2
+            return swipe(x, int(height * 0.25), x, int(height * 0.75))
+        if action == "back":
+            # back_or_screen_on also wakes the device when the screen is off
+            return control.back_or_screen_on(control.ACTION_UP)
+        if action == "home":
+            return key("HOME")
+        if action == "recent":
+            return key("APP_SWITCH")
+        if action == "wake":
+            return control.set_display_power(True) + key("WAKEUP")
+        if action == "screen_off":
+            return control.set_display_power(False)
+        if action == "screen_on":
+            return control.set_display_power(True)
+        if action == "rotate":
+            return control.rotate_device()
+        if action == "text":
+            return control.inject_text(str(payload.get("text", "")))
+        if action == "key":
+            return key(payload.get("keycode", "ENTER"))
+        raise ValueError(f"aksi tidak dikenal: {action}")
+
+    def _adb_input(self, action: str, payload: dict) -> str:
+        """Legacy input path: ``adb shell input`` (higher latency)."""
+        serial = self.config.serial
+        width, height = self.device_size
+        width, height = width or 1080, height or 1920
+
+        def point(nx: float, ny: float) -> tuple[int, int]:
+            return int(float(nx) * width), int(float(ny) * height)
+
+        if action == "tap":
+            x, y = point(payload.get("x", 0.5), payload.get("y", 0.5))
+            return adb.input_tap(serial, x, y)
+        if action == "swipe":
+            x1, y1 = point(payload.get("x1", 0.2), payload.get("y1", 0.5))
+            x2, y2 = point(payload.get("x2", 0.8), payload.get("y2", 0.5))
+            return adb.input_swipe(serial, x1, y1, x2, y2, int(payload.get("ms", 180)))
+        if action == "text":
+            return adb.input_text(serial, str(payload.get("text", "")))
+        if action == "key":
+            return adb.input_key(serial, str(payload.get("keycode", "KEYCODE_ENTER")))
+        if action == "swipe_left":
+            y = int(height * 0.72)
+            return adb.input_swipe(serial, int(width * 0.15), y, width - 2, y, 160)
+        if action == "swipe_right":
+            y = int(height * 0.72)
+            return adb.input_swipe(serial, width - 2, y, int(width * 0.15), y, 160)
+        if action == "swipe_up":
+            x = int(width / 2)
+            return adb.input_swipe(
+                serial, x, int(height * 0.75), x, int(height * 0.25), 160
+            )
+        if action == "swipe_down":
+            x = int(width / 2)
+            return adb.input_swipe(
+                serial, x, int(height * 0.25), x, int(height * 0.75), 160
+            )
+        if action == "back":
+            return adb.input_key(serial, "KEYCODE_BACK")
+        if action == "home":
+            return adb.input_key(serial, "KEYCODE_HOME")
+        if action == "recent":
+            return adb.input_key(serial, "KEYCODE_APP_SWITCH")
+        if action == "wake":
+            return adb.input_key(serial, "KEYCODE_WAKEUP")
+        raise ValueError(f"aksi tidak dikenal: {action}")
+
+    # -- live tuning / status ---------------------------------------------
+    def live_config(self, **changes) -> dict:
+        encoder = self.encoder
+        if encoder is not None:
+            encoder.configure(
+                preview_width=changes.get("preview_width"),
+                quality=changes.get("quality"),
+                target_fps=changes.get("target_fps"),
+            )
+        for key in ("preview_width", "quality", "target_fps"):
+            value = changes.get(key)
+            if value is not None:
+                setattr(self.config, key, int(value))
+        return self.config.to_dict()
+
+    def _on_device_message(self, message: dict) -> None:
+        """Handle a ``DeviceMessage`` pushed by the device."""
+        kind = message.get("type")
+        if kind == "clipboard":
+            text = str(message.get("text", ""))
+            self.clipboard = text
+            self.log(f"clipboard device: {text[:60]!r}")
+        elif kind == "uhid_output":
+            data = message.get("data") or b""
+            self.log(f"uhid output id={message.get('id')} ({len(data)} B)")
+        else:
+            self.log(f"device message: {kind}")
+
+    def _input_mode(self) -> str:
+        server = self.server
+        if (
+            self.config.use_control_socket
+            and server is not None
+            and server.control_sock is not None
+        ):
+            return "control"
+        return "adb" if self.config.serial else "idle"
+
+    def status(self) -> dict:
+        encoder = self.encoder
+        return {
+            "state": self.state,
+            "error": self.error,
+            "serial": self.config.serial,
+            "device_name": self.device_name,
+            "device_size": {
+                "width": self.device_size[0],
+                "height": self.device_size[1],
+            },
+            "uptime": round(time.time() - self.started_at, 1) if self.started_at else 0.0,
+            "config": self.config.to_dict(),
+            "input": {
+                "mode": self._input_mode(),
+                "control_events": self.control_events,
+                "device_messages": (
+                    self.server.device_messages if self.server is not None else 0
+                ),
+            },
+            "clipboard": self.clipboard,
+            "stats": (
+                encoder.stats.to_dict(encoder.preview_width, encoder.quality)
+                if encoder
+                else None
+            ),
+            "events": self.events[-40:],
+        }
+
+
+session = MirrorSession()
+
+

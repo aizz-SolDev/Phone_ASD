@@ -1,0 +1,16 @@
+# Normalise line endings so Windows/Linux checkouts agree.
+* text=auto eol=lf
+
+# Windows-only scripts keep CRLF so PowerShell/cmd parse them natively.
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.exe binary
+*.dll binary
+*.jar binary

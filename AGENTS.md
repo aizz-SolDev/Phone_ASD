@@ -1,0 +1,115 @@
+# AGENTS.md — SolDev Mirror
+
+Panduan untuk agent (Cline / Antigravity) yang bekerja di repo ini.
+
+## Ringkas
+
+Aplikasi desktop Windows untuk mirroring layar Android (dan nanti iOS), dengan
+shell UI bergaya 2 kolom + dark mode. Bagian dari hub **Project I Soldev**
+(Mirroring / Bot Genshin / Aerobus). Catatan pusat hub:
+`C:\Users\diori\.gemini\antigravity\scratch\HEAD_PROJECT_NOTES.md`.
+
+## Perintah penting
+
+```powershell
+# bootstrap (idempotent): adb, scrcpy-server, pip deps
+powershell -ExecutionPolicy Bypass -File scripts\setup-vendor.ps1
+
+python run.py                 # jalankan app
+python run.py --browser       # tanpa WebView (debug UI di browser)
+
+# cek cepat
+python -m py_compile engine\*.py app\*.py run.py
+python -c "from app.server import app; print(len(app.routes))"
+```
+
+Catatan: di mesin ini **execution policy memblokir script**, jadi selalu pakai
+`powershell -ExecutionPolicy Bypass -File <script>`.
+
+## Konvensi
+
+* Python 3.12, `from __future__ import annotations`, type hints, dataclass untuk
+  config/state. Tanpa dependency baru tanpa alasan jelas.
+* Komentar & string user-facing: **Indonesia**, identifier/docstring modul: Inggris.
+* Semua perintah eksternal (adb, scrcpy) lewat `engine/adb.py` / `engine/scrcpy.py`,
+  jangan `subprocess` langsung dari `app/`.
+* UI: HTML/CSS/JS vanilla, tanpa framework, tanpa build step. State di `state`
+  object di `app/static/app.js`.
+* Jangan taruh kredensial/token di repo. `vendor/` tidak di-commit.
+
+## Peta file
+
+| File | Isi |
+|---|---|
+| `run.py` | entry point, uvicorn + window pywebview, `WindowBridge` (js_api) |
+| `app/server.py` | REST + WS. `POST /api/session/start` = mulai mirroring |
+| `app/static/*` | shell UI; `app.js` menarik `/ws/stream` (biner JPEG) |
+| `engine/adb.py` | wrapper adb + helper input (`input_tap`, `input_swipe`, ...) |
+| `engine/scrcpy.py` | `ScrcpyServer`: push jar, forward, baca paket video |
+| `engine/encoder.py` | `H264ToJpeg`: PyAV decode → JPEG, `last_dimensions` untuk rotasi |
+| `engine/control.py` | protokol biner kontrol scrcpy: serializer (`inject_touch`, ...) + `parse_message` |
+| `engine/session.py` | `MirrorSession` singleton: start/stop, fan-out, input, status |
+| `engine/ios.py` | deteksi kesiapan jalur iOS (belum diimplementasi) |
+| `scripts/mock_device.py` | mock scrcpy-server: tes seluruh pipeline tanpa HP |
+| `tests/` | `test_control_vectors.py`, `test_pipeline_mock.py`, `test_session_mock.py` |
+
+## Detail protokol scrcpy (jangan ditebak-tebak)
+
+Semua di bawah diambil dari sumber resmi scrcpy; jangan "kira-kira" lagi.
+
+* jar: `vendor/scrcpy/scrcpy-server`, versi di `vendor/scrcpy/version.txt`
+  (argumen pertama `app_process`; **harus sama** dengan jar).
+* `tunnel_forward=true` → server membuka **satu** `LocalServerSocket` bernama
+  `scrcpy` dan `accept()` **3x berurutan: video → audio → control**. Semua pakai
+  nama abstract socket yang sama (`localabstract:scrcpy`); beda port TCP lokal
+  karena tiap `adb forward` punya koneksi sendiri. **Tidak ada** `scrcpy_control`.
+* **Dummy byte**: server `write(0)` di socket pertama → client harus membuang
+  1 byte SEBELUM membaca 64 B nama device. Lihat `DesktopConnection.open()`.
+* header video: `1 B dummy` → `64 B nama device` → `12 B stream header`
+  (`codec id` 4 B + `w` 4 B + `h` 4 B) → paket `[uint64 pts|flags][uint32 size]`
+  + payload Annex-B. `FLAG_CONFIG = 1<<63`, `FLAG_KEY_FRAME = 1<<62`,
+  PTS = 62 bit signed.
+* kontrol: `engine/control.py`. Ukuran pesan: touch 32 B, keycode 14 B,
+  scroll 21 B, text `5+n`, set_clipboard `14+n`, resize_display 5 B, empty 1 B.
+  Vector byte-exact-nya di `tests/test_control_vectors.py` (dari test suite scrcpy).
+* kontrol itu **dua arah**: jalankan `start_control_reader()` atau device ngeblok.
+* Opsi server dipisah spasi `key=value`, mis. `max_size=1280 max_fps=60`.
+
+## Jebakan yang sudah pernah kena
+
+1. **Execution policy** memblokir `.ps1` → pakai `-ExecutionPolicy Bypass -File`.
+2. Terminal Cline kadang tidak melaporkan output; tulis hasil ke file lalu baca
+   file itu (`read_files`) daripada mengandalkan stdout.
+3. `pythonnet` (dependensi pywebview) di-compile dari sdist `proxy_tools` —
+   butuh beberapa menit pada install pertama.
+4. `adb forward` harus di-`--remove` saat teardown, kalau tidak port tertinggal
+   dan sesi berikutnya gagal (sudah ditangani di `ScrcpyServer.stop`).
+5. **Klaim "RAM 40–79 MB"** di referensi itu karena native Rust. Build Python ini
+   realistis 90–150 MB — jangan janjikan angka referensi.
+6. **`socket.create_connection(host, port, timeout)` menempelkan timeout ke
+   socket.** Ini bikin reader control mati `TimeoutError` setelah 2 detik idle →
+   clipboard/input diam-diam rusak. Selalu `sock.settimeout(None)` setelah connect
+   (lihat `ScrcpyServer.connect`). Ada tes regresinya di `test_pipeline_mock.py`.
+7. **Nama socket kontrol BUKAN `scrcpy_control`** — pernah bikin kode salah di
+   iterasi awal. Nama abstract socket-nya sama untuk video/audio/control.
+8. **stderr pywebview berisik**: `CoreWebView2 ... only be accessed from the UI
+   thread` / `AccessibilityObject.Bounds.Empty.Empty...`. Itu bug pywebview +
+   pythonnet saat enumerasi properti .NET, **tidak memengaruhi fungsi**. Jangan
+   kejar-kejar ini; cukup diabaikan.
+
+## Fase berikutnya
+
+0. ✅ **Fase 2 (kontrol latensi rendah) SELESAI**: `engine/control.py`,
+   `start_control_reader()`, `session._control_messages()`, fallback adb.
+   **Belum diuji di HP asli** — begitu ada device, jalankan
+   `python tests\test_session_mock.py` (mock) lalu tes manual di HP.
+1. **Audio**: scrcpy `audio=true` + OPUS decode (PyAV) → `sounddevice` (sudah
+   terpasang). Ingat: socket audio di-accept **setelah video dan sebelum
+   control**, jadi urutan connect harus video → audio → control.
+2. **Recording** (`--record`), **virtual display**, **clipboard ke device**
+   (`set_clipboard` sudah ada di `control.py`, belum dipakai UI).
+3. **iOS**: putuskan lisensi dulu (lihat README), lalu AirPlay receiver dan/atau
+   tunnel QuickTime USB.
+4. **Virtual webcam**: Windows 11 `MFCreateVirtualCamera` (tanpa driver).
+5. **Gateway UI**: tambah entry "Mirroring / Bot Genshin / Aerobus" sebelum app
+   di-embed ke website `Project I Soldev`.

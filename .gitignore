@@ -1,0 +1,25 @@
+# --- vendor binaries are NOT committed -------------------------------------
+# Fetch them with: powershell -ExecutionPolicy Bypass -File scripts\setup-vendor.ps1
+# * Android platform-tools (adb) - Google SDK terms restrict redistribution
+# * scrcpy-server jar            - re-downloaded from the scrcpy release
+vendor/
+
+# --- python ----------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+*.spec
+
+# --- runtime artefacts -----------------------------------------------------
+soldev-scrcpy.log
+*.log
+
+# --- editors / OS ----------------------------------------------------------
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
