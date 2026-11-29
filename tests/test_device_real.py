@@ -183,16 +183,23 @@ def main() -> int:
 
         motion = threading.Thread(target=drive_screen, daemon=True)
         motion.start()
-        base = len(frames)
+        # Measure with the encoder's own counters: the subscriber queue holds at
+        # most two frames on purpose (drop-oldest), so counting queue items
+        # measures nothing useful.
+        stats_before = session.status()["stats"] or {}
         window_start = time.time()
         time.sleep(5.0)
-        collect()
+        stats_after = session.status()["stats"] or {}
         elapsed = max(time.time() - window_start, 0.001)
-        measured = len(frames) - base
-        fps = measured / elapsed
+        packets = stats_after.get("frames_in", 0) - stats_before.get("frames_in", 0)
+        encoded = stats_after.get("frames_out", 0) - stats_before.get("frames_out", 0)
+        fps = encoded / elapsed
         stop_motion.set()
         motion.join(timeout=2)
-        print(f"  {measured} frame dalam {elapsed:.1f}s -> {fps:.1f} fps")
+        print(
+            f"  paket dari device: {packets}, JPEG jadi: {encoded} "
+            f"dalam {elapsed:.1f}s -> {fps:.1f} fps"
+        )
         expect("fps > 5 dengan layar bergerak", fps > 5, f"{fps:.1f} fps")
         print(f"  stats: {session.status()['stats']}")
 

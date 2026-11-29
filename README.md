@@ -95,7 +95,7 @@ kabel, tekan **Refresh**, pilih device, tekan **Start**.
 ## Arsitektur
 
 ```
-run.py                     # entry: uvicorn + window pywebview (+ js_api bridge)
+run.py                     # entry: proses API (uvicorn) + spawn proses window
 app/server.py              # FastAPI: REST + /ws/stream (JPEG) + /ws/events
 app/static/                # shell UI (index.html, style.css, app.js)
 engine/adb.py              # wrapper adb (devices, tcpip, pair, forward, input)
@@ -106,9 +106,17 @@ engine/session.py          # orkestrasi sesi + fan-out frame ke subscriber
 engine/ios.py              # deteksi kesiapan jalur iOS (belum diimplementasi)
 scripts/setup-vendor.ps1   # bootstrap vendor/ + pip install
 scripts/mock_device.py     # mock scrcpy-server (tes tanpa HP)
-tests/                     # 3 suite tes (control vectors, pipeline, session)
+scripts/probe_tunnel.py    # probe handshake byte-level (debugging)
+scripts/smoke_api.py       # uji REST API aplikasi yang sedang jalan
+tests/                     # 4 suite tes + acceptance test HP asli
 vendor/                    # adb (platform-tools) + scrcpy-server (tidak di-commit)
 ```
+
+**Arsitektur 2 proses (penting).** `run.py` menjalankan **API di proses sendiri**
+dan **window pywebview di proses anak**. Alasannya: backend `pythonnet` milik
+pywebview sangat rakus GIL — kalau message loop WebView2 dan uvicorn ada di
+proses yang sama, thread API kelaparan dan request HTTP menggantung sampai
+timeout. Memisahkannya menyelesaikan masalah itu sepenuhnya.
 
 Aliran frame: `scrcpy-server` → socket TCP (adb forward) → `engine/scrcpy.py`
 → PyAV decode → JPEG → WebSocket biner → `<canvas>` di WebView.

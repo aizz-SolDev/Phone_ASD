@@ -15,11 +15,18 @@ shell UI bergaya 2 kolom + dark mode. Bagian dari hub **Project I Soldev**
 # bootstrap (idempotent): adb, scrcpy-server, pip deps
 powershell -ExecutionPolicy Bypass -File scripts\setup-vendor.ps1
 
-python run.py                 # jalankan app
+python run.py                 # jalankan app (API + window 2 proses)
 python run.py --browser       # tanpa WebView (debug UI di browser)
+python run.py --headless      # API saja, tanpa window
+python run.py --mock          # tanpa HP: pakai mock device
+
+# uji REST API aplikasi yang sedang jalan (HP nyata)
+python scripts\\smoke_api.py
+# acceptance test di HP asli (lihat bagian protokol kalau gagal)
+python tests\\test_device_real.py
 
 # cek cepat
-python -m py_compile engine\*.py app\*.py run.py
+python -m py_compile (Get-ChildItem -Recurse -Filter *.py).FullName
 python -c "from app.server import app; print(len(app.routes))"
 ```
 
@@ -51,7 +58,9 @@ Catatan: di mesin ini **execution policy memblokir script**, jadi selalu pakai
 | `engine/session.py` | `MirrorSession` singleton: start/stop, fan-out, input, status |
 | `engine/ios.py` | deteksi kesiapan jalur iOS (belum diimplementasi) |
 | `scripts/mock_device.py` | mock scrcpy-server: tes seluruh pipeline tanpa HP |
-| `tests/` | `test_control_vectors.py`, `test_pipeline_mock.py`, `test_session_mock.py` |
+| `scripts/probe_tunnel.py` | probe handshake byte-level + hexdump (debugging protokol) |
+| `scripts/smoke_api.py` | uji REST API aplikasi yang sedang jalan (pakai HP nyata) |
+| `tests/` | `test_control_vectors.py`, `test_pipeline_mock.py`, `test_session_mock.py`, `test_ui_wiring.py`, `test_device_real.py` |
 
 ## Detail protokol scrcpy (jangan ditebak-tebak)
 
@@ -118,6 +127,15 @@ Semua di bawah diambil dari sumber resmi scrcpy; jangan "kira-kira" lagi.
     di-kill (`python ... | Out-File`). Untuk tes panjang: `Start-Process cmd.exe
     /c "python -u ... > file 2>&1"` supaya anak proses menulis langsung ke file
     dan bisa dipantau live.
+12. **pythonnet/pywebview men-starve uvicorn** kalau keduanya di proses yang
+    sama: message loop WebView2 bikin thread API kelaparan, HTTP menggantung
+    sampai timeout (gejala: `curl` ke 127.0.0.1 hang, padahal port listening).
+    Solusinya `run.py` memisahkan API (proses induk) dan window (proses anak,
+    `--window`). **Jangan gabungkan kembali.**
+13. **`urllib`/`Invoke-WebRequest` bisa hang saat memanggil 127.0.0.1** kalau
+    ada proxy sistem/env. `scripts/smoke_api.py` memakai
+    `ProxyHandler({})` untuk mem-bypass; `curl.exe` juga tidak menghormati proxy.
+    Kalau HTTP lokal "hang", tes dulu dengan `curl.exe -m 10`.
 
 ## Fase berikutnya
 
