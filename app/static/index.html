@@ -35,6 +35,7 @@
         <div class="stage">
           <div class="device-frame" id="device-frame">
             <canvas id="preview"></canvas>
+            <iframe id="ios-view" class="ios-view" title="iOS viewer"></iframe>
             <div class="stage-empty" id="stage-empty">
               <div class="ring"></div>
               <p>Belum ada perangkat</p>
@@ -82,7 +83,8 @@
             <h3>Connection</h3>
             <div class="segmented" id="seg-source" data-value="android">
               <button data-v="android" class="on">Android</button>
-              <button data-v="airplay">iOS (AirPlay)</button>
+              <button data-v="airplay">iOS AirPlay</button>
+              <button data-v="ios">iOS 27+</button>
             </div>
 
             <div class="sub hidden" data-src="airplay">
@@ -95,6 +97,21 @@
                 atas. Video lewat Wi-Fi (AirPlay); input sentuh tidak tersedia di
                 jalur ini.
               </p>
+            </div>
+
+            <div class="sub hidden" data-src="ios">
+              <div class="grid2">
+                <label>Port<input id="ios-port" value="8788" /></label>
+                <label class="switch inline" style="align-self: end"
+                  ><input type="checkbox" id="ios-audio" checked /><span></span>Suara</label
+                >
+              </div>
+              <p class="hint">
+                iOS 27+ lewat USB/Wi-Fi via <b>pymobiledevice3</b> (GPL-3.0). Butuh
+                <b>Developer Mode</b> + DDI ter-mount. Viewer tampil di preview,
+                lengkap dengan kontrol sentuh &amp; keyboard.
+              </p>
+              <button class="ghost-btn wide" id="btn-mount-ddi">Mount DDI (sekali)</button>
             </div>
 
             <div class="segmented" id="seg-conn" data-value="usb">

@@ -173,20 +173,24 @@ function renderDevices(devices) {
 
 function renderIos(info) {
   if (!info) return;
-  $("ios-note").textContent = info.notes || "";
+  const native = info.native || {};
+  $("ios-note").textContent = native.notes || info.notes || "";
+  const airplayReady = Boolean(info.airplay_ready);
+  const nativeReady = Boolean(native.available);
   const tag = $("ios-tag");
-  tag.textContent = info.airplay_ready ? "AirPlay siap" : "Butuh uxplay";
-  tag.className = `tag${info.airplay_ready ? "" : " warn"}`;
+  tag.textContent = nativeReady || airplayReady ? "siap" : "butuh komponen";
+  tag.className = `tag${nativeReady || airplayReady ? "" : " warn"}`;
   const rows = [
-    ["uxplay (AirPlay)", info.airplay_ready],
-    ["Apple driver", info.apple_driver],
-    ["libimobiledevice", info.libimobiledevice],
-    ["pymobiledevice3", info.pymobiledevice3],
+    ["iOS 17-26 · AirPlay (uxplay)", airplayReady],
+    ["iOS 27+ · pymobiledevice3", nativeReady],
+    ["iOS 27+ · iPhone iOS 27 terdeteksi", Boolean(native.ios27_ready)],
+    ["Apple driver (USB)", info.apple_driver],
   ];
   $("ios-caps").innerHTML =
     rows
-      .map(([name, ok]) => `<li>${name}<span>${ok ? "ada" : "belum"}</span></li>`)
-      .join("") + `<li>${escapeHtml(info.instructions || "")}</li>`;
+      .map(([name, ok]) => `<li>${name}<span>${ok ? "siap" : "belum"}</span></li>`)
+      .join("") +
+    (airplayReady ? "" : `<li>${escapeHtml(info.instructions || "")}</li>`);
 }
 
 /* ---------------- status rendering ---------------- */
@@ -208,6 +212,19 @@ function renderSession(session) {
   $("btn-start").disabled = busy;
   $("btn-stop-left").disabled = !busy;
   $("device-frame").classList.toggle("live", busy && state.frames > 0);
+
+  // iOS 27+ runs pymobiledevice3's own viewer: embed it instead of our canvas.
+  const viewer = live ? session.viewer_url || "" : "";
+  const iosView = $("ios-view");
+  const frameEl = $("device-frame");
+  if (viewer) {
+    if (iosView.getAttribute("src") !== viewer) iosView.setAttribute("src", viewer);
+    frameEl.classList.add("ios-mode", "stretch");
+    frameEl.classList.remove("live");
+  } else {
+    if (iosView.hasAttribute("src")) iosView.removeAttribute("src");
+    frameEl.classList.remove("ios-mode");
+  }
 
   if (session.error && session.state === "error") {
     $("dev-hint").textContent = `error: ${session.error}`;
@@ -240,6 +257,8 @@ function sessionPayload() {
     source: state.source,
     airplay_port: Number($("airplay-port").value) || 7100,
     airplay_name: $("airplay-name").value.trim() || "SolDev Mirror",
+    ios_port: Number($("ios-port").value) || 8788,
+    ios_audio: $("ios-audio").checked,
     max_size: Number($("opt-maxsize").value),
     max_fps: Number($("opt-maxfps").value),
     bit_rate: Number($("opt-bitrate").value) * 1000000,
@@ -645,6 +664,18 @@ function bindControls() {
     const result = await windowAction("toggle_top");
     if (result && typeof result.on_top === "boolean") {
       $("chk-on-top").checked = result.on_top;
+    }
+  });
+
+  $("btn-mount-ddi").addEventListener("click", async () => {
+    $("btn-mount-ddi").disabled = true;
+    try {
+      const out = await post("/api/ios/mount-ddi", {});
+      toast(out.output || "DDI ter-mount");
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      $("btn-mount-ddi").disabled = false;
     }
   });
 

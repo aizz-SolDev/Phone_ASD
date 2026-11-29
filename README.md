@@ -205,6 +205,32 @@ iPhone di-**Screen Mirroring** ke sebuah **receiver AirPlay**. Apple tidak
 menyediakan API resminya, jadi ini protokol reverse-engineered — persis seperti
 yang dipakai aplikasi referensi.
 
+### iOS 27+ lewat USB / Wi-Fi (video + kontrol penuh)
+
+Ini jalur "kontrol penuh": mouse, keyboard, tombol, dan (di viewer) sentuh.
+Transportnya tunnel RemoteXPC milik Apple — sama seperti Xcode Device Hub.
+`pymobiledevice3` yang menanganinya, dan viewer-nya kami embed di preview.
+
+Syarat:
+
+1. `python -m pip install pymobiledevice3` (GPL-3.0, sudah ada di `requirements.txt`)
+2. iPhone **iOS 27+** (versi lama menerima input tapi **tidak mengirim frame** —
+   batasan Apple, bukan bug kita)
+3. **Developer Mode** aktif + DDI ter-mount → tombol **Mount DDI** di panel
+4. Untuk USB: driver Apple (Apple Devices / iTunes)
+
+Pakai: panel **Connection → iOS 27+ → Start**. Viewer muncul di area preview dan
+sudah punya kontrol sentuh + keyboard sendiri.
+
+```powershell
+# alat bantu kalau perlu cek manual
+pymobiledevice3 usbmux list                     # iPhone terdeteksi?
+pymobiledevice3 mounter auto-mount              # DDI
+pymobiledevice3 developer core-device display serve-web --http-port 8788
+```
+
+### iOS 17-26 lewat Wi-Fi (AirPlay, video saja)
+
 **Yang sudah ada di sini**
 
 * `engine/airplay.py` menjalankan **uxplay** sebagai proses terpisah dan mengambil
@@ -236,15 +262,20 @@ yang dipakai aplikasi referensi.
   terpisah dan **tidak** dibundel ke `.exe`. Kalau kamu ikut mendistribusikannya,
   karya turunannya harus ikut GPL.
 
-## Lisensi dependensi
+## Lisensi
+
+**SolDev Mirror sendiri sekarang GPL-3.0**, bukan MIT lagi. Alasannya: jalur
+iOS 27+ memakai `pymobiledevice3`, yang GPL-3.0 — sama seperti Pane dan
+iPhone Link. Ini keputusan sadar, bukan kecelakaan.
 
 | Komponen | Lisensi | Aman untuk closed source? |
 |---|---|---|
+| **SolDev Mirror** | **GPL-3.0** | ❌ (harus ikut GPL) |
 | scrcpy / scrcpy-server | Apache-2.0 | ✅ |
 | Android platform-tools (adb) | Google SDK terms | ⚠️ redistribusi terbatas |
 | PyAV / FFmpeg | LGPL-2.1 / (build) | ✅ dengan syarat |
+| **pymobiledevice3** | **GPL-3.0** | ❌ |
 | uxplay | GPL-3.0 | ❌ |
-| pymobiledevice3 | GPL-3.0 | ❌ |
 | libimobiledevice | LGPL-2.1 | ✅ |
 
 Catatan: `vendor/` tidak masuk git — jalankan `setup-vendor.ps1` di mesin baru.

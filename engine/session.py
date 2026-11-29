@@ -12,7 +12,7 @@ import threading
 import time
 from dataclasses import asdict, dataclass
 
-from . import adb, airplay, control, scrcpy
+from . import adb, airplay, control, ios_native, scrcpy
 from .encoder import H264ToJpeg, detect_codec
 
 SUBSCRIBER_QUEUE_SIZE = 2
@@ -33,10 +33,12 @@ class SessionConfig:
     target_fps: int = 60
     stay_awake: bool = True
     use_control_socket: bool = True
-    #: "android" (scrcpy over adb) or "airplay" (iOS over Wi-Fi)
+    #: "android" (scrcpy) | "airplay" (iOS 17-26) | "ios" (iOS 27+ via pymobiledevice3)
     source: str = "android"
     airplay_port: int = airplay.DEFAULT_PORT
     airplay_name: str = airplay.DEFAULT_NAME
+    ios_port: int = ios_native.DEFAULT_PORT
+    ios_audio: bool = True
     #: True when another process already serves the AirPlay sink (mock/manual)
     external_source: bool = False
 
@@ -53,6 +55,8 @@ class MirrorSession:
         self._thread: threading.Thread | None = None
         self.server: scrcpy.ScrcpyServer | None = None
         self.airplay: airplay.AirplayReceiver | None = None
+        self.ios_viewer: ios_native.NativeIosViewer | None = None
+        self.viewer_url = ""
         self.encoder: H264ToJpeg | None = None
         self.config = SessionConfig()
         self.state = "idle"  # idle | starting | running | error
@@ -128,6 +132,13 @@ class MirrorSession:
                     raise ValueError(
                         "uxplay tidak ditemukan. " + airplay.instructions()
                     )
+            elif config.source == "ios":
+                # iOS 27+ over USB/Wi-Fi needs pymobiledevice3.
+                if not ios_native.cli_available():
+                    raise ValueError(
+                        "pymobiledevice3 tidak terpasang (GPL-3.0). Jalankan: "
+                        "python -m pip install pymobiledevice3"
+                    )
             else:
                 if not config.serial:
                     raise ValueError("device belum dipilih")
@@ -146,13 +157,21 @@ class MirrorSession:
             )
             if config.source == "airplay":
                 self.server = None
+                self.ios_viewer = None
                 self.airplay = airplay.AirplayReceiver(
                     port=config.airplay_port,
                     name=config.airplay_name,
                     external=config.external_source,
                 )
+            elif config.source == "ios":
+                self.airplay = None
+                self.server = None
+                self.ios_viewer = ios_native.NativeIosViewer(
+                    http_port=config.ios_port, audio=config.ios_audio
+                )
             else:
                 self.airplay = None
+                self.ios_viewer = None
                 self.server = scrcpy.ScrcpyServer(
                     config.serial,
                     video_port=endpoint[0] if endpoint else 27183,
@@ -188,7 +207,13 @@ class MirrorSession:
     def _teardown(self) -> None:
         server, self.server = self.server, None
         receiver, self.airplay = self.airplay, None
-        for label, closer in (("scrcpy", server), ("airplay", receiver)):
+        viewer, self.ios_viewer = self.ios_viewer, None
+        self.viewer_url = ""
+        for label, closer in (
+            ("scrcpy", server),
+            ("airplay", receiver),
+            ("ios", viewer),
+        ):
             if closer is None:
                 continue
             try:
@@ -200,6 +225,8 @@ class MirrorSession:
         try:
             if self.config.source == "airplay":
                 self._run_airplay()
+            elif self.config.source == "ios":
+                self._run_ios_native()
             else:
                 self._run_android()
         except Exception as exc:  # noqa: BLE001 - surfaced to the UI
@@ -293,6 +320,31 @@ class MirrorSession:
                 self.device_size = encoder.last_dimensions or self.device_size
                 self._publish(jpeg)
 
+    def _run_ios_native(self) -> None:
+        """iOS 27+ over USB/Wi-Fi: own pymobiledevice3's viewer process.
+
+        That viewer already implements Apple's RemoteXPC tunnel, the RTP/HEVC
+        depacketizer and the HID injector, and is tested against real devices -
+        so the UI embeds it instead of us reimplementing it blind. This thread
+        only manages the process and reports readiness.
+        """
+        viewer = self.ios_viewer
+        if viewer is None:
+            return
+        self.log("menyiapkan jalur iOS 27+ (pymobiledevice3 display serve-web)")
+        self.viewer_url = viewer.start()
+        self.device_name = "iPhone (pymobiledevice3)"
+        with self._lock:
+            self.state = "running"
+        self.started_at = time.time()
+        self.log(f"viewer iOS siap: {self.viewer_url}")
+        while not self._stop.is_set():
+            time.sleep(0.5)
+            if viewer.process is not None and viewer.process.poll() is not None:
+                raise ios_native.NativeIosError(
+                    "viewer iOS berhenti. Log:\n" + viewer.log_tail().strip()
+                )
+
     # -- input -------------------------------------------------------------
     def command(self, action: str, payload: dict | None = None) -> str:
         """Send an input action.
@@ -305,7 +357,12 @@ class MirrorSession:
         if self.config.source == "airplay":
             raise ValueError(
                 "iOS lewat AirPlay hanya mengirim video: tidak ada kanal input. "
-                "Mengontrol iPhone butuh jalur USB (pymobiledevice3, GPL-3.0)."
+                "Untuk kontrol penuh, pakai sumber 'iOS (iOS 27+)' atau Android."
+            )
+        if self.config.source == "ios":
+            raise ValueError(
+                "Jalur iOS 27+ memakai viewer pymobiledevice3: input ditangani di "
+                "dalam viewer (klik/ketik di preview), bukan lewat gesture bar."
             )
         if not self.config.serial:
             raise ValueError("belum ada device aktif")
@@ -505,6 +562,7 @@ class MirrorSession:
             "state": self.state,
             "error": self.error,
             "source": self.config.source,
+            "viewer_url": self.viewer_url,
             "serial": self.config.serial,
             "device_name": self.device_name,
             "device_size": {

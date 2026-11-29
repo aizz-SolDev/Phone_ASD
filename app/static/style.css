@@ -122,6 +122,12 @@ html, body {
 #preview { width: 100%; height: 100%; object-fit: contain; display: none; }
 .device-frame.live #preview { display: block; }
 .device-frame.live .stage-empty { display: none; }
+
+/* iOS 27+ route: pymobiledevice3's viewer is embedded instead of our canvas. */
+.ios-view { width: 100%; height: 100%; border: 0; background: #05070c; display: none; }
+.device-frame.ios-mode #preview { display: none; }
+.device-frame.ios-mode .ios-view { display: block; }
+.device-frame.ios-mode .stage-empty { display: none; }
 .stage-empty { display: grid; place-items: center; gap: 6px; color: var(--dim); text-align: center; }
 .stage-empty p { margin: 4px 0 0; font-size: 13px; }
 .stage-empty small { font-size: 11px; opacity: 0.75; }

@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from engine import adb, airplay, ios, paths, scrcpy
+from engine import adb, airplay, ios, ios_native, paths, scrcpy
 from engine.session import SessionConfig, session
 
 ROOT = paths.app_dir()
@@ -52,10 +52,12 @@ def _mock_devices() -> list[dict]:
 
 class SessionRequest(BaseModel):
     serial: str = ""
-    #: "android" (scrcpy over adb) or "airplay" (iOS over Wi-Fi)
+    #: "android" (scrcpy) | "airplay" (iOS 17-26) | "ios" (iOS 27+ via pymobiledevice3)
     source: str = "android"
     airplay_port: int = airplay.DEFAULT_PORT
     airplay_name: str = airplay.DEFAULT_NAME
+    ios_port: int = ios_native.DEFAULT_PORT
+    ios_audio: bool = True
     max_size: int = Field(1280, ge=240, le=2560)
     max_fps: int = Field(60, ge=10, le=120)
     bit_rate: int = Field(8_000_000, ge=1_000_000, le=50_000_000)
@@ -71,6 +73,8 @@ class SessionRequest(BaseModel):
             source=self.source,
             airplay_port=self.airplay_port,
             airplay_name=self.airplay_name,
+            ios_port=self.ios_port,
+            ios_audio=self.ios_audio,
             max_size=self.max_size,
             max_fps=self.max_fps,
             bit_rate=self.bit_rate,
@@ -142,7 +146,11 @@ async def api_status() -> dict:
             "jar_path": str(scrcpy.SERVER_JAR),
         },
         "devices": devices,
-        "ios": ios.detect(),
+        "ios": {
+            **ios.detect(),
+            # iOS 27+ over USB/Wi-Fi via pymobiledevice3
+            "native": ios_native.status(),
+        },
         "session": session.status(),
     }
 
@@ -306,4 +314,25 @@ async def ws_events(websocket: WebSocket) -> None:
         pass
     except Exception:  # noqa: BLE001
         pass
+
+
+# --- iOS 27+ (pymobiledevice3) ---------------------------------------------
+
+
+@app.get("/api/ios/status")
+async def api_ios_status() -> dict:
+    return {
+        "pymobiledevice3": await asyncio.to_thread(ios_native.status),
+        "airplay": ios.detect(),
+    }
+
+
+@app.post("/api/ios/mount-ddi")
+async def api_ios_mount_ddi() -> dict:
+    """Mount the Developer Disk Image (required by the CoreDevice services)."""
+    try:
+        output = await asyncio.to_thread(ios_native.mount_ddi)
+    except ios_native.NativeIosError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"output": output}
 

@@ -1,0 +1,277 @@
+"""iOS 27+ over USB / Wi-Fi via pymobiledevice3 (the Xcode tunnel).
+
+Why a component instead of our own protocol: iOS **27+** is the first iOS that
+sends display frames over USB/Wi-Fi, and the transport is Apple's RemoteXPC
+tunnel - exactly what Xcode's Device Hub uses. ``pymobiledevice3`` implements it,
+along with the RSD tunnel, the RTP/HEVC depacketizer and the HID injector. Its
+``display serve-web`` viewer is tested against real devices, which a blind
+reimplementation here could not be, so this module drives that viewer as a child
+process and the UI embeds it.
+
+That dependency is why SolDev Mirror is **GPL-3.0** (see LICENSE).
+
+Requirements, all reported to the UI at runtime:
+
+* iOS **27+** - older versions accept input but never send frames (Apple's limit)
+* **Developer Mode** ON, and the Developer Disk Image mounted
+  (``pymobiledevice3 mounter auto-mount``)
+* Apple Devices / iTunes for the USB driver
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import socket
+import subprocess
+import time
+from pathlib import Path
+
+from . import paths
+
+DEFAULT_PORT = 8788
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+MIN_IOS_VERSION = (27, 0)
+
+
+class NativeIosError(RuntimeError):
+    """Raised when the iOS 27+ (pymobiledevice3) route cannot be used."""
+
+
+def cli_path() -> str | None:
+    """Locate the ``pymobiledevice3`` console script."""
+    return shutil.which("pymobiledevice3")
+
+
+def cli_available() -> bool:
+    return cli_path() is not None
+
+
+def _run(args: list[str], timeout: float = 30.0) -> tuple[int, str]:
+    executable = cli_path()
+    if executable is None:
+        raise NativeIosError(
+            "pymobiledevice3 tidak terpasang. Jalankan: "
+            "python -m pip install pymobiledevice3"
+        )
+    try:
+        completed = subprocess.run(
+            [executable, *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            creationflags=_NO_WINDOW,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise NativeIosError(f"pymobiledevice3 {' '.join(args)} timeout") from exc
+    except OSError as exc:
+        raise NativeIosError(f"gagal menjalankan pymobiledevice3: {exc}") from exc
+    return completed.returncode, ((completed.stdout or "") + (completed.stderr or "")).strip()
+
+
+def cli_version() -> str:
+    if not cli_available():
+        return "tidak terpasang"
+    try:
+        _code, output = _run(["--version"], timeout=20)
+    except NativeIosError:
+        return "tidak diketahui"
+    return output.splitlines()[0].strip() if output else "tidak diketahui"
+
+
+def parse_usbmux_list(text: str) -> list[dict]:
+    """Parse ``pymobiledevice3 usbmux list`` output.
+
+    The command prints a JSON array; an empty result must not raise, because
+    "no iPhone plugged in" is the normal state.
+    """
+    text = (text or "").strip()
+    if not text:
+        return []
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        start = text.find("[")  # tolerate a banner line before the JSON
+        if start == -1:
+            return []
+        try:
+            data = json.loads(text[start:])
+        except json.JSONDecodeError:
+            return []
+    if isinstance(data, list):
+        return [item for item in data if isinstance(item, dict)]
+    if isinstance(data, dict):
+        for key in ("device_list", "devices"):
+            value = data.get(key)
+            if isinstance(value, list):
+                return [item for item in value if isinstance(item, dict)]
+    return []
+
+
+def list_devices() -> list[dict]:
+    """Connected iOS devices as reported by usbmux."""
+    if not cli_available():
+        return []
+    try:
+        _code, output = _run(["usbmux", "list"], timeout=25)
+    except NativeIosError:
+        return []
+    return parse_usbmux_list(output)
+
+
+def version_tuple(text: str) -> tuple[int, ...]:
+    """``"27.0"`` -> ``(27, 0)``; unparsable text yields an empty tuple."""
+    parts: list[int] = []
+    for chunk in str(text).replace("-", ".").split("."):
+        digits = "".join(character for character in chunk if character.isdigit())
+        if not digits:
+            break
+        parts.append(int(digits))
+    return tuple(parts)
+
+
+def status(port: int = DEFAULT_PORT) -> dict:
+    """Readiness report for the iOS 27+ route, for the UI."""
+    if not cli_available():
+        return {
+            "available": False,
+            "version": "tidak terpasang",
+            "devices": [],
+            "ios27_ready": False,
+            "viewer_port": port,
+            "notes": "pymobiledevice3 belum terpasang (GPL-3.0, dipakai lewat pip).",
+            "next_steps": ["python -m pip install pymobiledevice3"],
+        }
+
+    devices = list_devices()
+    ready = any(
+        version_tuple(
+            device.get("ProductVersion") or device.get("product_version") or ""
+        )
+        >= MIN_IOS_VERSION
+        for device in devices
+    )
+    return {
+        "available": True,
+        "version": cli_version(),
+        "devices": devices,
+        "ios27_ready": ready,
+        "viewer_port": port,
+        "notes": (
+            "Jalur ini butuh iOS 27+ (versi lama tidak mengirim frame), "
+            "Developer Mode, dan DDI ter-mount. AirPlay tetap jalan untuk iOS 17-26."
+        ),
+        "next_steps": [
+            "Colok iPhone lalu Trust This Computer (atau pairing Wi-Fi)",
+            "pymobiledevice3 mounter auto-mount",
+            "Aktifkan Developer Mode di iPhone",
+        ],
+    }
+
+
+def mount_ddi() -> str:
+    """Mount the Developer Disk Image (needed by the CoreDevice services)."""
+    code, output = _run(["mounter", "auto-mount"], timeout=300)
+    if code != 0:
+        raise NativeIosError(output or "mounter auto-mount gagal")
+    return output or "DDI ter-mount"
+
+
+class NativeIosViewer:
+    """Run ``pymobiledevice3 ... display serve-web`` and expose its URL."""
+
+    def __init__(
+        self,
+        http_port: int = DEFAULT_PORT,
+        audio: bool = True,
+        log_path: Path | None = None,
+    ) -> None:
+        self.http_port = http_port
+        self.audio = audio
+        self.log_path = log_path or (paths.app_dir() / "soldev-ios.log")
+        self.process: subprocess.Popen | None = None
+        self.url = f"http://127.0.0.1:{http_port}/"
+        self._log_handle = None
+
+    def command(self) -> list[str]:
+        executable = cli_path()
+        if executable is None:
+            raise NativeIosError(
+                "pymobiledevice3 tidak terpasang. Jalankan: "
+                "python -m pip install pymobiledevice3"
+            )
+        command = [
+            executable,
+            "developer",
+            "core-device",
+            "display",
+            "serve-web",
+            "--http-port",
+            str(self.http_port),
+        ]
+        if not self.audio:
+            command.append("--no-audio")
+        return command
+
+    def log_tail(self, tail: int = 4000) -> str:
+        if not self.log_path.is_file():
+            return ""
+        try:
+            data = self.log_path.read_bytes()[-tail:]
+        except OSError:
+            return ""
+        return data.decode("utf-8", "replace")
+
+    def start(self, timeout: float = 45.0) -> str:
+        """Launch the viewer and wait until its HTTP port answers."""
+        if not cli_available():
+            raise NativeIosError(
+                "pymobiledevice3 tidak terpasang. Jalankan: "
+                "python -m pip install pymobiledevice3"
+            )
+        if not list_devices():
+            raise NativeIosError(
+                "tidak ada iPhone/iPad terdeteksi. Colok kabel lalu pilih "
+                "'Trust This Computer', atau aktifkan pairing Wi-Fi."
+            )
+        self._log_handle = open(self.log_path, "wb")
+        self.process = subprocess.Popen(
+            self.command(),
+            stdout=self._log_handle,
+            stderr=subprocess.STDOUT,
+            creationflags=_NO_WINDOW,
+        )
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if self.process.poll() is not None:
+                raise NativeIosError(
+                    "viewer iOS berhenti. Log:\n" + self.log_tail().strip()
+                )
+            try:
+                with socket.create_connection(("127.0.0.1", self.http_port), 0.5):
+                    return self.url
+            except OSError:
+                time.sleep(0.3)
+        raise NativeIosError(
+            f"viewer iOS tidak siap di port {self.http_port}. Log:\n"
+            + self.log_tail().strip()
+        )
+
+    def stop(self) -> None:
+        if self.process is not None and self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=5)
+            except subprocess.TimeoutExpired:  # pragma: no cover
+                self.process.kill()
+        self.process = None
+        if self._log_handle is not None:
+            try:
+                self._log_handle.close()
+            except OSError:
+                pass
+            self._log_handle = None
+
+

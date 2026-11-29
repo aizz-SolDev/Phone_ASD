@@ -170,9 +170,69 @@ def test_session_airplay() -> None:
     expect("teardown tidak menyisakan receiver", session.airplay is None)
 
 
+def test_rtp_round_trip() -> None:
+    from engine import rtp
+
+    hevc_nals = [
+        bytes([0x40, 0x01, 0x0C, 0x01]) + b"\xaa" * 40,  # VPS
+        bytes([0x42, 0x01, 0x01, 0x60]) + b"\xbb" * 2500,  # SPS, must fragment
+        bytes([0x26, 0x01, 0xAF]) + b"\xcc" * 120,  # IDR
+    ]
+    original = rtp.to_annex_b(hevc_nals)
+    expect(
+        "split/join Annex-B bolak-balik",
+        rtp.split_annex_b(original) == hevc_nals,
+        [len(n) for n in rtp.split_annex_b(original)],
+    )
+    for mtu in (1400, 600):
+        packetizer = rtp.RtpPacketizer(codec="hevc", mtu=mtu)
+        depacketizer = rtp.RtpDepacketizer(codec="hevc")
+        rebuilt: list[bytes] = []
+        for packet in packetizer.packetize(original, timestamp=1234):
+            rebuilt.extend(depacketizer.push(packet))
+        expect(f"RTP round-trip HEVC (mtu {mtu})", rebuilt == hevc_nals, [len(n) for n in rebuilt])
+
+    h264_nals = [bytes([0x67, 0x42, 0x80]) + b"\xdd" * 30, bytes([0x65, 0x88]) + b"\xee" * 2000]
+    packetizer = rtp.RtpPacketizer(codec="h264", mtu=700)
+    depacketizer = rtp.RtpDepacketizer(codec="h264")
+    rebuilt264: list[bytes] = []
+    for packet in packetizer.packetize(rtp.to_annex_b(h264_nals)):
+        rebuilt264.extend(depacketizer.push(packet))
+    expect("RTP round-trip H.264", rebuilt264 == h264_nals, [len(n) for n in rebuilt264])
+    expect("RTP menolak paket pendek", rtp.strip_rtp_header(b"\x80\x60") is None)
+
+
+def test_ios_native_parsers() -> None:
+    from engine import ios_native
+
+    expect("usbmux list kosong", ios_native.parse_usbmux_list("") == [])
+    expect(
+        "usbmux list array JSON",
+        len(ios_native.parse_usbmux_list('[{"UniqueDeviceID": "x"}]')) == 1,
+    )
+    expect(
+        "usbmux list dengan banner",
+        len(ios_native.parse_usbmux_list('banner\n[{"a": 1}]')) == 1,
+    )
+    expect(
+        "usbmux list bentuk dict",
+        len(ios_native.parse_usbmux_list('{"device_list": [{"a": 1}]}')) == 1,
+    )
+    expect("usbmux list teks sampah", ios_native.parse_usbmux_list("garbage") == [])
+    expect("version_tuple 27.0", ios_native.version_tuple("27.0") == (27, 0))
+    expect("version_tuple 17.5.1", ios_native.version_tuple("17.5.1") == (17, 5, 1))
+    expect("version_tuple kosong", ios_native.version_tuple("") == ())
+    report = ios_native.status()
+    expect("status ios_native punya kunci", "available" in report and "notes" in report)
+
+
 def main() -> int:
     print("test_codec_detection")
     test_codec_detection()
+    print("\ntest_rtp_round_trip")
+    test_rtp_round_trip()
+    print("\ntest_ios_native_parsers")
+    test_ios_native_parsers()
     print("\ntest_receiver_pipeline (mock AirPlay)")
     test_receiver_pipeline()
     print("\ntest_session_airplay (MirrorSession source=airplay)")
@@ -182,7 +242,7 @@ def main() -> int:
     if FAILURES:
         print(f"HASIL: {len(FAILURES)} GAGAL -> {', '.join(FAILURES)}")
         return 1
-    print("HASIL: pipeline iOS/AirPlay LULUS")
+    print("HASIL: pipeline iOS/AirPlay + RTP + ios_native LULUS")
     return 0
 
 

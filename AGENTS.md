@@ -62,9 +62,13 @@ Catatan: di mesin ini **execution policy memblokir script**, jadi selalu pakai
 | `engine/control.py` | protokol biner kontrol scrcpy: serializer (`inject_touch`, ...) + `parse_message` |
 | `engine/session.py` | `MirrorSession` singleton: start/stop, fan-out, input, status |
 | `engine/airplay.py` | receiver AirPlay (uxplay) -> stream H.264/HEVC untuk iOS |
+| `engine/ios_native.py` | iOS 27+ over USB/Wi-Fi: pymobiledevice3 (tunnel Xcode) |
+| `engine/rtp.py` | depacketizer RTP -> Annex-B (H.264/H.265), + packetizer untuk tes |
 | `engine/paths.py` | resolusi path yang jalan di source **dan** di exe frozen |
 | `scripts/make_icon.py` | generate `assets/soldev-mirror.ico` (reproducible) |
 | `scripts/mock_airplay.py` | mock receiver AirPlay (tes jalur iOS tanpa iPhone) |
+| `scripts/introspect_pmd3.py` | cetak API pymobiledevice3 yang kita pakai |
+| `scripts/introspect_screen_stream.py` | cetak signature screen_stream & hid_service |
 | `build_exe.py` | build `SolDevMirror.exe` via PyInstaller (+ copy vendor) |
 | `SolDevMirror.spec` | spec PyInstaller: hidden imports uvicorn/webview, datas |
 | `scripts/mock_device.py` | mock scrcpy-server: tes seluruh pipeline tanpa HP |
@@ -183,6 +187,19 @@ Semua di bawah diambil dari sumber resmi scrcpy; jangan "kira-kira" lagi.
     hardcode, pakai `SOLDEV_AIRPLAY_SINK`. Streaming pymobiledevice3 (jalur USB)
     butuh **iOS 27+**, Developer Mode, dan DDI ter-mount — bukan sesuatu yang
     bisa diasumsikan ada.
+21. **iOS 27+ sengaja TIDAK ditulis ulang.** Di `pymobiledevice3` sudah ada
+    tunnel RSD, depacketizer RTP/HEVC (`screen_stream.depacketize_hevc`),
+    pembentuk hvcC, dan injektor HID (`UniversalHIDServiceService.send_touchscreen`,
+    koordinat **0..65535**). Menulis ulang itu tanpa iPhone = kode tak terverifikasi,
+    jadi `engine/ios_native.py` menjalankan viewer `display serve-web` sebagai
+    proses anak dan UI meng-embed-nya lewat iframe. **Konsekuensi: proyek jadi
+    GPL-3.0** karena pymobiledevice3 GPL-3.0. `engine/rtp.py` tetap ditulis dan
+    diuji (round-trip HEVC/H.264) sebagai fondasi kalau nanti mau baca stream-nya
+    in-process (butuh tunnel via `pymobiledevice3 tunneld`).
+22. **Batasan nyata iOS** yang sudah dikonfirmasi sumbernya: video butuh **iOS 27+**
+    (`display_service.VIDEO_STREAM_MIN_VERSION = Version("27.0")`); iOS 26 ke bawah
+    menerima input tapi tidak mengirim frame; dan iOS menolak mulai mirroring kalau
+    ada app foreground yang memakai kamera/mikrofon. Jangan janjikan lebih dari ini.
 
 ## Fase berikutnya
 
