@@ -26,8 +26,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from engine import adb, scrcpy  # noqa: E402
+from engine import adb, console, scrcpy  # noqa: E402
 from engine.session import MirrorSession, SessionConfig  # noqa: E402
+
+console.harden_streams()
 
 FAILURES: list[str] = []
 

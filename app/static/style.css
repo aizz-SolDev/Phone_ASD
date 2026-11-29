@@ -268,6 +268,11 @@ input[type="range"]::-webkit-slider-thumb {
 [data-mode="light"] .mdns li { background: rgba(16, 24, 40, 0.05); }
 .mdns li:hover { border-color: var(--accent); }
 .mdns li span { color: var(--dim); }
+.mdns li.warn-item {
+  flex-direction: column; align-items: flex-start; gap: 2px;
+  color: var(--warn); white-space: pre-line; cursor: default;
+}
+.mdns li.warn-item:hover { border-color: var(--line); }
 
 /* ---------- utility / gesture / log / toast ---------- */
 .utility {

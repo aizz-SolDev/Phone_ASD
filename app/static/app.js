@@ -184,13 +184,18 @@ function renderIos(info) {
     ["iOS 17-26 · AirPlay (uxplay)", airplayReady],
     ["iOS 27+ · pymobiledevice3", nativeReady],
     ["iOS 27+ · iPhone iOS 27 terdeteksi", Boolean(native.ios27_ready)],
+    ["iOS 27+ · Developer Mode", native.developer_mode === true],
     ["Apple driver (USB)", info.apple_driver],
   ];
+  let extra = "";
+  if (!airplayReady) extra += `<li>${escapeHtml(info.instructions || "")}</li>`;
+  if (native.developer_mode === false && native.developer_mode_hint) {
+    extra += `<li class="warn-item">${escapeHtml(native.developer_mode_hint)}</li>`;
+  }
   $("ios-caps").innerHTML =
     rows
       .map(([name, ok]) => `<li>${name}<span>${ok ? "siap" : "belum"}</span></li>`)
-      .join("") +
-    (airplayReady ? "" : `<li>${escapeHtml(info.instructions || "")}</li>`);
+      .join("") + extra;
 }
 
 /* ---------------- status rendering ---------------- */
@@ -664,6 +669,18 @@ function bindControls() {
     const result = await windowAction("toggle_top");
     if (result && typeof result.on_top === "boolean") {
       $("chk-on-top").checked = result.on_top;
+    }
+  });
+
+  $("btn-dev-mode").addEventListener("click", async () => {
+    $("btn-dev-mode").disabled = true;
+    try {
+      const out = await post("/api/ios/enable-dev-mode", {});
+      toast(out.output || "Permintaan Developer Mode dikirim");
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      $("btn-dev-mode").disabled = false;
     }
   });
 

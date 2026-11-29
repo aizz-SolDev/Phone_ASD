@@ -27,7 +27,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import paths
+from . import console, paths
 
 DEFAULT_PORT = 8788
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -35,6 +35,9 @@ MIN_IOS_VERSION = (27, 0)
 #: ``usbmux list`` spawns a process, so cache the readiness report briefly.
 STATUS_TTL = 5.0
 _STATUS_CACHE: tuple[float, dict] | None = None
+#: Developer Mode needs a tunnel, so its answer is cached much longer.
+DEV_MODE_TTL = 30.0
+_DEV_MODE_CACHE: tuple[float, bool | None] | None = None
 
 
 class NativeIosError(RuntimeError):
@@ -66,6 +69,8 @@ def _run(args: list[str], timeout: float = 30.0) -> tuple[int, str]:
             errors="replace",
             timeout=timeout,
             creationflags=_NO_WINDOW,
+            # device names are not ASCII-safe; force the child to emit UTF-8
+            env=console.child_env(),
         )
     except subprocess.TimeoutExpired as exc:
         raise NativeIosError(f"pymobiledevice3 {' '.join(args)} timeout") from exc
@@ -156,18 +161,20 @@ def status(port: int = DEFAULT_PORT, *, refresh: bool = False) -> dict:
             cached["cached_age"] = round(age, 1)
             return cached
 
-    report = _build_status(port)
+    report = _build_status(port, refresh=refresh)
     _STATUS_CACHE = (time.time(), report)
     return report
 
 
-def _build_status(port: int) -> dict:
+def _build_status(port: int, *, refresh: bool = False) -> dict:
     if not cli_available():
         return {
             "available": False,
             "version": "tidak terpasang",
             "devices": [],
             "ios27_ready": False,
+            "developer_mode": None,
+            "developer_mode_hint": None,
             "viewer_port": port,
             "notes": "pymobiledevice3 belum terpasang (GPL-3.0, dipakai lewat pip).",
             "next_steps": ["python -m pip install pymobiledevice3"],
@@ -182,11 +189,14 @@ def _build_status(port: int) -> dict:
         >= MIN_IOS_VERSION
         for device in devices
     )
+    developer_mode = developer_mode_status(refresh=refresh) if devices else None
     return {
         "available": True,
         "version": cli_version(),
         "devices": devices,
         "ios27_ready": ready,
+        "developer_mode": developer_mode,
+        "developer_mode_hint": None if developer_mode else DEVELOPER_MODE_HINT,
         "viewer_port": port,
         "notes": (
             f"pymobiledevice3 {cli_version()} siap. Jalur ini butuh iOS 27+ "
@@ -208,6 +218,61 @@ def mount_ddi() -> str:
     if code != 0:
         raise NativeIosError(output or "mounter auto-mount gagal")
     return output or "DDI ter-mount"
+
+
+DEVELOPER_MODE_HINT = (
+    "Apple melarang tool mengaktifkan Developer Mode dari jauh selama iPhone "
+    "memakai passcode, jadi ini harus kamu yang lakukan:\n"
+    "  1. iPhone: Settings > Privacy & Security > Developer Mode\n"
+    "  2. Nyalakan (ON) -> Restart\n"
+    "  3. Setelah menyala, konfirmasi 'Turn On Developer Mode' + masukkan passcode\n"
+    "Kalau menunya belum ada: biarkan kabel tercolok, buka kunci iPhone, lalu "
+    "cabut dan colok ulang kabelnya."
+)
+
+
+def developer_mode_status(*, refresh: bool = False) -> bool | None:
+    """Whether Developer Mode is on, or ``None`` when it cannot be read.
+
+    Needs an RSD tunnel (~5-10 s), so the answer is cached for longer than the
+    rest of the report.
+    """
+    global _DEV_MODE_CACHE
+    if not cli_available():
+        return None
+    now = time.time()
+    if (
+        not refresh
+        and _DEV_MODE_CACHE is not None
+        and now - _DEV_MODE_CACHE[0] < DEV_MODE_TTL
+    ):
+        return _DEV_MODE_CACHE[1]
+
+    value: bool | None = None
+    try:
+        code, output = _run(["amfi", "developer-mode-status"], timeout=45)
+        if code == 0:
+            text = output.strip().lower()
+            if "true" in text:
+                value = True
+            elif "false" in text:
+                value = False
+    except NativeIosError:
+        value = None
+    _DEV_MODE_CACHE = (now, value)
+    return value
+
+
+def enable_developer_mode() -> str:
+    """Ask the device to enable Developer Mode.
+
+    Succeeds only on a device **without** a passcode; otherwise Apple refuses
+    and the user must flip the toggle on the device.
+    """
+    code, output = _run(["amfi", "enable-developer-mode"], timeout=180)
+    if code != 0:
+        raise NativeIosError(((output or "").strip() + "\n\n" + DEVELOPER_MODE_HINT).strip())
+    return output or "permintaan Developer Mode dikirim (iPhone akan restart)"
 
 
 class NativeIosViewer:

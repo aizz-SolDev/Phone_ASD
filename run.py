@@ -30,7 +30,7 @@ from pathlib import Path
 import uvicorn
 
 from app.server import app
-from engine import paths
+from engine import console, paths
 from engine.session import session
 
 ROOT = paths.app_dir()
@@ -178,17 +178,8 @@ def run_window(url: str) -> int:
 
 
 def _ensure_streams() -> None:
-    """Give ``print()`` a sink.
-
-    A ``--windowed`` (no console) frozen build has ``sys.stdout is None``, and
-    every ``print(..., flush=True)`` in the session logger would raise.
-    """
-    for name in ("stdout", "stderr"):
-        if getattr(sys, name, None) is None:
-            try:
-                setattr(sys, name, open(os.devnull, "w", encoding="utf-8"))
-            except OSError:
-                pass
+    """Give ``print()`` a sink that cannot raise (see :mod:`engine.console`)."""
+    console.harden_streams()
 
 
 def main() -> int:

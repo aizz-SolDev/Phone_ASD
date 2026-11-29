@@ -339,3 +339,13 @@ async def api_ios_mount_ddi() -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"output": output}
 
+
+@app.post("/api/ios/enable-dev-mode")
+async def api_ios_enable_dev_mode() -> dict:
+    """1-click help to reveal/enable Developer Mode on the device."""
+    try:
+        output = await asyncio.to_thread(ios_native.enable_developer_mode)
+    except ios_native.NativeIosError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"output": output}
+
