@@ -321,8 +321,11 @@ async def ws_events(websocket: WebSocket) -> None:
 
 @app.get("/api/ios/status")
 async def api_ios_status() -> dict:
+    # refresh=True: this endpoint exists for explicit "check my iPhone" presses.
     return {
-        "pymobiledevice3": await asyncio.to_thread(ios_native.status),
+        "pymobiledevice3": await asyncio.to_thread(
+            lambda: ios_native.status(refresh=True)
+        ),
         "airplay": ios.detect(),
     }
 

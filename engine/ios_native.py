@@ -32,6 +32,9 @@ from . import paths
 DEFAULT_PORT = 8788
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 MIN_IOS_VERSION = (27, 0)
+#: ``usbmux list`` spawns a process, so cache the readiness report briefly.
+STATUS_TTL = 5.0
+_STATUS_CACHE: tuple[float, dict] | None = None
 
 
 class NativeIosError(RuntimeError):
@@ -72,13 +75,18 @@ def _run(args: list[str], timeout: float = 30.0) -> tuple[int, str]:
 
 
 def cli_version() -> str:
-    if not cli_available():
-        return "tidak terpasang"
+    """Version of the installed pymobiledevice3.
+
+    The CLI's ``--version`` prints its usage text instead of a version, so read
+    the package metadata. Doing it in-process also avoids spawning a process on
+    every status poll.
+    """
     try:
-        _code, output = _run(["--version"], timeout=20)
-    except NativeIosError:
+        from importlib.metadata import PackageNotFoundError, version as metadata_version
+
+        return metadata_version("pymobiledevice3")
+    except (ImportError, PackageNotFoundError):
         return "tidak diketahui"
-    return output.splitlines()[0].strip() if output else "tidak diketahui"
 
 
 def parse_usbmux_list(text: str) -> list[dict]:
@@ -132,8 +140,28 @@ def version_tuple(text: str) -> tuple[int, ...]:
     return tuple(parts)
 
 
-def status(port: int = DEFAULT_PORT) -> dict:
-    """Readiness report for the iOS 27+ route, for the UI."""
+def status(port: int = DEFAULT_PORT, *, refresh: bool = False) -> dict:
+    """Readiness report for the iOS 27+ route, for the UI.
+
+    ``usbmux list`` is a subprocess, so the report is cached briefly: the UI
+    polls ``/api/status`` regularly, and a 1-3 s subprocess per poll would be
+    wasteful. Pass ``refresh=True`` for a user-triggered check.
+    """
+    global _STATUS_CACHE
+    if not refresh and _STATUS_CACHE is not None:
+        age = time.time() - _STATUS_CACHE[0]
+        if age < STATUS_TTL:
+            cached = dict(_STATUS_CACHE[1])
+            cached["viewer_port"] = port
+            cached["cached_age"] = round(age, 1)
+            return cached
+
+    report = _build_status(port)
+    _STATUS_CACHE = (time.time(), report)
+    return report
+
+
+def _build_status(port: int) -> dict:
     if not cli_available():
         return {
             "available": False,
@@ -143,6 +171,7 @@ def status(port: int = DEFAULT_PORT) -> dict:
             "viewer_port": port,
             "notes": "pymobiledevice3 belum terpasang (GPL-3.0, dipakai lewat pip).",
             "next_steps": ["python -m pip install pymobiledevice3"],
+            "cached_age": 0.0,
         }
 
     devices = list_devices()
@@ -160,14 +189,16 @@ def status(port: int = DEFAULT_PORT) -> dict:
         "ios27_ready": ready,
         "viewer_port": port,
         "notes": (
-            "Jalur ini butuh iOS 27+ (versi lama tidak mengirim frame), "
-            "Developer Mode, dan DDI ter-mount. AirPlay tetap jalan untuk iOS 17-26."
+            f"pymobiledevice3 {cli_version()} siap. Jalur ini butuh iOS 27+ "
+            "(versi lama tidak mengirim frame), Developer Mode, dan DDI ter-mount. "
+            "AirPlay tetap jalan untuk iOS 17-26."
         ),
         "next_steps": [
             "Colok iPhone lalu Trust This Computer (atau pairing Wi-Fi)",
             "pymobiledevice3 mounter auto-mount",
             "Aktifkan Developer Mode di iPhone",
         ],
+        "cached_age": 0.0,
     }
 
 
