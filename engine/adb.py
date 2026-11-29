@@ -182,10 +182,12 @@ def device_ip(serial: str) -> str | None:
 def enable_wireless(serial: str, port: int = 5555) -> dict:
     """Switch a USB-connected device to TCP/IP mode.
 
-    Returns a dict with the adb output and the detected device IP.
+    The device IP is read **before** ``adb tcpip``: that command restarts adbd
+    in TCP mode and drops the USB link, so afterwards the serial is gone and
+    the IP can no longer be queried.
     """
-    output = run(["tcpip", str(port)], serial=serial, timeout=30)
     ip = device_ip(serial)
+    output = run(["tcpip", str(port)], serial=serial, timeout=30)
     return {
         "output": output,
         "ip": ip,

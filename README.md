@@ -82,15 +82,38 @@ python tests\test_control_vectors.py
 Siapkan HP Android: **Settings → Developer options → USB debugging ON**, colok
 kabel, tekan **Refresh**, pilih device, tekan **Start**.
 
-### Tanpa kabel (wireless debugging)
+### Tanpa kabel (mirroring lewat Wi-Fi)
 
-1. Android 11+: aktifkan **Wireless debugging**.
-2. Dari USB → buka tab Wi-Fi di panel → **Aktifkan Wi-Fi ADB dari USB**
-   (menjalankan `adb tcpip 5555`, IP terisi otomatis).
-3. Pasangkan device yang belum pernah di-pair → **Cari perangkat** untuk
-   menemukan `_adb-tls-pairing._tcp` lewat mDNS, isi **Pair port** + **Code**
-   (kode 6 digit dari layar HP), tekan **Pair**.
-4. Isi host/port lalu **Connect**.
+**Android 11+** — ada menu *Wireless debugging*:
+1. Aktifkan **Wireless debugging** di Developer options.
+2. Buka tab **Wi-Fi** di panel → **Cari perangkat** (mDNS) untuk mengisi host +
+   *pair port* otomatis, masukkan **code** 6 digit dari layar HP → **Pair**.
+3. Isi host/port koneksi → **Connect**.
+
+**Android 9 / 10** — tidak ada menu itu, pakai `adb tcpip`:
+1. Colok USB (sekali saja), buka tab **Wi-Fi** → **Aktifkan Wi-Fi ADB dari USB**
+   (menjalankan `adb tcpip 5555`; **IP diisi otomatis**).
+2. Kabel boleh dicabut. Isi host = IP HP, port `5555` → **Connect**.
+3. Kalau IP tidak terisi (HP belum di Wi-Fi) atau device "hilang" setelah
+   `adb tcpip`: pakai `python scripts\find_adb_wifi.py --connect`.
+
+Cek cepat seluruh alur + bukti mirroring benar-benar lewat Wi-Fi:
+
+```powershell
+python run.py --headless                       # atau GUI-nya
+python scripts\wireless_test.py                # auto: device USB
+python scripts\wireless_test.py 192.168.0.100  # langsung ke IP tertentu
+python scripts\find_adb_wifi.py --connect      # cari device adb-over-TCP di LAN
+```
+
+⚠️ **Catatan penting**
+* `adb tcpip` **memutus koneksi USB** (adbd restart ke mode TCP) dan serial USB
+  hilang — karena itu IP harus dibaca **sebelum** menjalankannya.
+* Mode TCP **hilang saat HP reboot**; ulangi langkah 1 setelah reboot.
+* HP dan PC harus **satu jaringan** dan **AP isolation / guest network off**,
+  kalau tidak `adb connect` akan gagal walau port terlihat terbuka.
+* Wi-Fi biasanya lebih lambat/bergetar dari USB; turunkan `max_size`/`bitrate`
+  kalau lag.
 
 ## Arsitektur
 

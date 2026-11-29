@@ -22,6 +22,10 @@ python run.py --mock          # tanpa HP: pakai mock device
 
 # uji REST API aplikasi yang sedang jalan (HP nyata)
 python scripts\\smoke_api.py
+# Wi-Fi: aktifkan adb-TCP, connect, buktikan mirroring lewat Wi-Fi
+python scripts\\wireless_test.py
+# device "hilang" setelah adb tcpip? scan LAN port 5555
+python scripts\\find_adb_wifi.py --connect
 # acceptance test di HP asli (lihat bagian protokol kalau gagal)
 python tests\\test_device_real.py
 
@@ -60,6 +64,8 @@ Catatan: di mesin ini **execution policy memblokir script**, jadi selalu pakai
 | `scripts/mock_device.py` | mock scrcpy-server: tes seluruh pipeline tanpa HP |
 | `scripts/probe_tunnel.py` | probe handshake byte-level + hexdump (debugging protokol) |
 | `scripts/smoke_api.py` | uji REST API aplikasi yang sedang jalan (pakai HP nyata) |
+| `scripts/wireless_test.py` | aktifkan adb-TCP + connect + buktikan mirroring lewat Wi-Fi |
+| `scripts/find_adb_wifi.py` | scan LAN port 5555 (pengganti mDNS untuk Android 9) |
 | `tests/` | `test_control_vectors.py`, `test_pipeline_mock.py`, `test_session_mock.py`, `test_ui_wiring.py`, `test_device_real.py` |
 
 ## Detail protokol scrcpy (jangan ditebak-tebak)
@@ -136,6 +142,16 @@ Semua di bawah diambil dari sumber resmi scrcpy; jangan "kira-kira" lagi.
     ada proxy sistem/env. `scripts/smoke_api.py` memakai
     `ProxyHandler({})` untuk mem-bypass; `curl.exe` juga tidak menghormati proxy.
     Kalau HTTP lokal "hang", tes dulu dengan `curl.exe -m 10`.
+14. **`adb tcpip <port>` MEMUTUS koneksi USB** (adbd restart ke mode TCP), jadi
+    serial USB langsung hilang. Karena itu `adb.device_ip()` harus dipanggil
+    **sebelum** `adb tcpip` (lihat `enable_wireless`) — kalau dibalik, IP tidak
+    pernah terdeteksi dan device jadi "tersesat" (tidak ada USB, IP tidak tahu).
+    Jalan keluarnya: `python scripts\find_adb_wifi.py --connect` (scan LAN port
+    5555). mDNS adb hanya ada di Android 11+, jadi Android 9 wajib scan manual.
+15. **PowerShell 5.1 membuang kutip ganda** di argumen native, jadi
+    `curl.exe -d '{"a":"b"}'` sampai ke curl sebagai `{a:b}` → FastAPI balas
+    `JSON decode error` dengan `"input":{}`. Untuk JSON, pakai Python
+    (`scripts/smoke_api.py`, `scripts/wireless_test.py`) atau `-d '@file'`.
 
 ## Fase berikutnya
 
