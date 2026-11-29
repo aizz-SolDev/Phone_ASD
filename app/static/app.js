@@ -676,6 +676,20 @@ function bindControls() {
     }
   });
 
+  $("btn-ios-diagnose").addEventListener("click", async () => {
+    $("btn-ios-diagnose").disabled = true;
+    try {
+      const out = await post("/api/ios/diagnose", {});
+      $("log-body").textContent = out.output || "";
+      $("log-drawer").classList.add("open");
+      toast("Diagnosa iOS dibuka di panel Log");
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      $("btn-ios-diagnose").disabled = false;
+    }
+  });
+
   $("btn-dev-mode").addEventListener("click", async () => {
     $("btn-dev-mode").disabled = true;
     try {

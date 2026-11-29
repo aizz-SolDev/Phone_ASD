@@ -288,6 +288,19 @@ def developer_mode_status(*, refresh: bool = False) -> bool | None:
     return value
 
 
+def diagnose() -> str:
+    """Run ``pymobiledevice3 doctor`` and return its report.
+
+    It is the fastest way to tell *why* a device is unreachable: it names the
+    broken host prerequisite (for example "Apple Mobile Device Service is
+    installed but not serving") instead of a bare connection error.
+    """
+    code, output = _run(["doctor"], timeout=90)
+    if not output:
+        raise NativeIosError("doctor tidak menghasilkan output")
+    return output.strip()
+
+
 def enable_developer_mode() -> str:
     """Ask the device to enable Developer Mode.
 

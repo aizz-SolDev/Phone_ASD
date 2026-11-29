@@ -349,3 +349,13 @@ async def api_ios_enable_dev_mode() -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"output": output}
 
+
+@app.post("/api/ios/diagnose")
+async def api_ios_diagnose() -> dict:
+    """Run pymobiledevice3 doctor: names the broken prerequisite, explicitly."""
+    try:
+        output = await asyncio.to_thread(ios_native.diagnose)
+    except ios_native.NativeIosError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"output": output}
+
